@@ -1,4 +1,4 @@
-name: Build RGOS image or update
+name: Build RGOS installer or update
 
 on:
   workflow_dispatch:
@@ -19,10 +19,9 @@ on:
         required: true
         type: choice
         options:
-          - img
           - installer
           - update-tar
-        default: img
+        default: installer
       build_id:
         description: Optional build ID (blank uses UTC timestamp)
         required: false
@@ -120,114 +119,6 @@ jobs:
             sudo update-binfmts --enable qemu-aarch64 || true
           fi
           test -e /proc/sys/fs/binfmt_misc/qemu-aarch64 || { echo "qemu-aarch64 binfmt handler is not registered" >&2; exit 1; }
-
-      - name: Build disk image
-        if: inputs.artifact == 'img'
-        env:
-          DEVICE: ${{ inputs.device }}
-          BUILD_PSX: ${{ inputs.build_psx }}
-          BUILD_GC: ${{ inputs.build_gc }}
-          ROCKNIX_URL_INPUT: ${{ inputs.rocknix_url }}
-          PORTMASTER_INPUT: ${{ inputs.portmaster }}
-          EXTRA_PKGS_INPUT: ${{ inputs.extra_pkgs }}
-        run: |
-          set -euo pipefail
-          [[ "$PORTMASTER_INPUT" == "true" ]] && export PORTMASTER=1 || export PORTMASTER=0
-          [[ -z "$EXTRA_PKGS_INPUT" ]] || export EXTRA_PKGS="$EXTRA_PKGS_INPUT"
-          [[ "$BUILD_PSX" == "true" ]] || export PSX_REPO=none
-          [[ "$BUILD_GC" == "true" ]] || export GC_REPO=none
-          [[ -z "$ROCKNIX_URL_INPUT" ]] || export ROCKNIX_URL="$ROCKNIX_URL_INPUT"
-          bash ./build.sh "$DEVICE" image
-          if [[ "$DEVICE" == "all" ]]; then
-            test -s out/h700-ddr3-rgos.img && test -s out/h700-ddr4-rgos.img && test -s out/rg-rotate-rgos.img && test -s out/miniloong-rgos.img
-          else
-            test -s "out/$DEVICE-rgos.img"
-          fi
-
-      - name: Verify disk image
-        if: inputs.artifact == 'img'
-        run: |
-          set -euo pipefail
-          verify() {
-            local img="$1" ptable="$2" loop mnt label
-            loop="$(sudo losetup -Pfr --show "$img")"
-            mnt="$(mktemp -d)"
-            sudo partprobe "$loop" 2>/dev/null || true
-            for _ in 1 2 3 4 5; do [[ -b "${loop}p1" ]] && break; sleep 1; done
-            label="$(sudo blkid -s LABEL -o value "${loop}p1")"
-            [[ "$label" == "RGOS" ]] || { echo "$img: boot partition label is '$label', expected RGOS" >&2; sudo losetup -d "$loop"; return 1; }
-            if [[ "$ptable" == gpt ]]; then
-              sudo sgdisk -i 3 "$img" | grep -q "^Partition name: 'uboot'" \
-                || { echo "$img: partition 3 is not 'uboot': the device would boot Android" >&2; sudo losetup -d "$loop"; return 1; }
-            else
-              sfdisk -d "$img" | grep -q '^label: dos' \
-                || { echo "$img: not an MBR image" >&2; sudo losetup -d "$loop"; return 1; }
-            fi
-            sudo mount -o ro "${loop}p1" "$mnt"
-            local rc=0 f
-            for f in SYSTEM rgos-initrd.cpio extlinux/extlinux.conf extlinux/extlinux.conf.stock; do
-              test -s "$mnt/$f" || { echo "$img: boot partition is missing $f" >&2; rc=1; }
-            done
-            if [[ "$img" == *h700* ]]; then
-              # like ROCKNIX: every device tree is on the card, dtb.img is copied there by the user
-              ls "$mnt"/device_trees/*.dtb >/dev/null 2>&1 || { echo "$img: boot partition has no device_trees/*.dtb" >&2; rc=1; }
-              test ! -e "$mnt/dtb.img" || { echo "$img: boot partition must not ship a dtb.img" >&2; rc=1; }
-            fi
-            grep -q 'rdinit=/rgos-init' "$mnt/extlinux/extlinux.conf" || cmp -s "$mnt/extlinux/extlinux.conf" "$mnt/extlinux/extlinux.conf.stock" \
-              || { echo "$img: extlinux.conf has no rdinit=/rgos-init and is not the stock one" >&2; rc=1; }
-            sudo umount "$mnt"; sudo losetup -d "$loop"
-            (( rc == 0 )) && echo "Validated $img: label RGOS, $ptable partition table, SYSTEM + initramfs present."
-            return $rc
-          }
-          case "${{ inputs.device }}" in
-            h700-ddr3) verify out/h700-ddr3-rgos.img dos ;;
-            h700-ddr4) verify out/h700-ddr4-rgos.img dos ;;
-            rg-rotate) verify out/rg-rotate-rgos.img gpt ;;
-            miniloong) verify out/miniloong-rgos.img dos ;;
-            all)       verify out/rg-rotate-rgos.img gpt; verify out/h700-ddr3-rgos.img dos; verify out/h700-ddr4-rgos.img dos; verify out/miniloong-rgos.img dos ;;
-          esac
-
-      - name: Verify PortMaster runtime libraries
-        if: inputs.artifact == 'img' && inputs.portmaster
-        env:
-          ARTIFACT: ${{ inputs.artifact }}
-          BUILD_ID: ${{ steps.metadata.outputs.build_id }}
-        run: |
-          set -euo pipefail
-          check_system() {
-            local sys="$1" label="$2" listing
-            listing="$(unsquashfs -l "$sys")"
-            grep -q 'libopenal\.so\.1$' <<<"$listing" || { echo "$label: SYSTEM has no libopenal.so.1: PortMaster would fail with 'error while loading shared libraries'" >&2; return 1; }
-            grep -q 'opt/rgos/seed/PortMaster/PortMaster\.sh$' <<<"$listing" || { echo "$label: SYSTEM has no PortMaster seed" >&2; return 1; }
-            echo "Validated $label: libopenal.so.1 and the PortMaster seed are in SYSTEM."
-          }
-          if [[ "$ARTIFACT" == img ]]; then
-            for img in out/*-rgos.img; do
-              loop="$(sudo losetup -Pfr --show "$img")"
-              mnt="$(mktemp -d)"
-              sudo partprobe "$loop" 2>/dev/null || true
-              for _ in 1 2 3 4 5; do [[ -b "${loop}p1" ]] && break; sleep 1; done
-              sudo mount -o ro "${loop}p1" "$mnt"
-              rc=0; check_system "$mnt/SYSTEM" "$img" || rc=$?
-              sudo umount "$mnt"; sudo losetup -d "$loop"
-              (( rc == 0 )) || exit 1
-            done
-          else
-            for tar in out/rgos-update-*-"$BUILD_ID".tar; do
-              tmp="$(mktemp)"
-              tar -xOf "$tar" boot/SYSTEM > "$tmp"
-              rc=0; check_system "$tmp" "$tar" || rc=$?
-              rm -f "$tmp"
-              (( rc == 0 )) || exit 1
-            done
-          fi
-
-      - name: Compress disk image
-        if: inputs.artifact == 'img'
-        working-directory: out
-        run: |
-          sudo gzip -6 -f ./*-rgos.img
-          ls -la ./*-rgos.img.gz
 
       - name: Build installer image
         if: inputs.artifact == 'installer'
@@ -363,7 +254,6 @@ jobs:
       - name: Verify PortMaster runtime libraries
         if: inputs.artifact == 'update-tar' && inputs.portmaster
         env:
-          ARTIFACT: ${{ inputs.artifact }}
           BUILD_ID: ${{ steps.metadata.outputs.build_id }}
         run: |
           set -euo pipefail
@@ -374,36 +264,13 @@ jobs:
             grep -q 'opt/rgos/seed/PortMaster/PortMaster\.sh$' <<<"$listing" || { echo "$label: SYSTEM has no PortMaster seed" >&2; return 1; }
             echo "Validated $label: libopenal.so.1 and the PortMaster seed are in SYSTEM."
           }
-          if [[ "$ARTIFACT" == img ]]; then
-            for img in out/*-rgos.img; do
-              loop="$(sudo losetup -Pfr --show "$img")"
-              mnt="$(mktemp -d)"
-              sudo partprobe "$loop" 2>/dev/null || true
-              for _ in 1 2 3 4 5; do [[ -b "${loop}p1" ]] && break; sleep 1; done
-              sudo mount -o ro "${loop}p1" "$mnt"
-              rc=0; check_system "$mnt/SYSTEM" "$img" || rc=$?
-              sudo umount "$mnt"; sudo losetup -d "$loop"
-              (( rc == 0 )) || exit 1
-            done
-          else
-            for tar in out/rgos-update-*-"$BUILD_ID".tar; do
-              tmp="$(mktemp)"
-              tar -xOf "$tar" boot/SYSTEM > "$tmp"
-              rc=0; check_system "$tmp" "$tar" || rc=$?
-              rm -f "$tmp"
-              (( rc == 0 )) || exit 1
-            done
-          fi
-
-      - name: Upload disk image
-        if: inputs.artifact == 'img'
-        uses: actions/upload-artifact@v4
-        with:
-          name: rgos-${{ inputs.device }}-${{ steps.metadata.outputs.build_id }}-img
-          path: out/*-rgos.img.gz
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
+          for tar in out/rgos-update-*-"$BUILD_ID".tar; do
+            tmp="$(mktemp)"
+            tar -xOf "$tar" boot/SYSTEM > "$tmp"
+            rc=0; check_system "$tmp" "$tar" || rc=$?
+            rm -f "$tmp"
+            (( rc == 0 )) || exit 1
+          done
 
       - name: Upload installer image
         if: inputs.artifact == 'installer'

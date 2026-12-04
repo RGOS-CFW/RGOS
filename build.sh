@@ -7,7 +7,7 @@ H700_CONSOLES=(rg34xxsp rg35xxh rg35xxsp)
 
 usage() {
   cat <<EOF
-usage: sudo ./build.sh <chipset> [image|installer|update]
+usage: sudo ./build.sh <chipset> [installer|update]
        sudo ./build.sh update-img [chipset]
 
   chipset  H700_DDR4   Allwinner H700 handhelds with DDR4 RAM (ROCKNIX-H700 base image): RG34XXSP, RG35XX H, RG35XX SP
@@ -20,9 +20,8 @@ usage: sudo ./build.sh <chipset> [image|installer|update]
            the boot partition and rename it to dtb.img (e.g. device_trees/sun50i-h700-anbernic-rg35xx-h.dtb -> dtb.img).
            T618: device_trees/ums512-rg-rotate.dtb   RK3566: miniloong.dtb
            RG OS reads that device tree at boot to know which console it runs on.
-  image    full SD card image (default)  -> out/<chipset>-rgos.img
-  installer  first-boot installer image  -> out/<chipset>-rgos-installer.img
-           Same card layout, but PortMaster, the libretro cores and ./extras/ travel as a payload on the boot partition.
+  installer  first-boot installer image (default)  -> out/<chipset>-rgos-installer.img
+           PortMaster, the libretro cores and ./extras/ travel as a payload on the boot partition.
            On the first boot the device partitions the SD card and installs them with a progress screen (docs/INSTALLER.md).
   update   offline update tar            -> out/rgos-update-<chipset>-<id>.tar
   update-img  delete the cached stock ROCKNIX image and download it again (just that, no build).
@@ -32,7 +31,7 @@ usage: sudo ./build.sh <chipset> [image|installer|update]
 A chipset is required: ./build.sh with no argument does nothing but print this text.
 Options (environment): ROCKNIX_H700_VERSION=<release tag> (H700); miniloong: ROCKNIX_RK3566_VERSION=<AURKNIX release tag>,
   MINILOONG_DTB=<dtb name without .dtb, default miniloong>; any chipset: ROCKNIX_URL=<image .img.gz>.
-Image size (image / installer modes): the stock ROCKNIX image is a fixed ~2.2 GB; the result is shrunk to what RG OS really needs.
+Image size (installer mode): the stock ROCKNIX image is a fixed ~2.2 GB; the result is shrunk to what RG OS really needs.
   COMPACT_IMAGE=0 keeps the stock layout/size, BOOT_HEADROOM_MB=<n|auto> is the free space left on the FAT boot partition (default auto = size of SYSTEM + 64;
   offline update tars are staged next to the old SYSTEM, so set it to about the size of SYSTEM if you install updates by tar),
   PRUNE_ROCKNIX=0 keeps the unused stock ROCKNIX files (other device trees, desktop/server firmware), FIRMWARE_KEEP="amdgpu ..."
@@ -41,7 +40,7 @@ EOF
 }
 
 DEVICE_ARG="$(printf '%s' "${1:-}" | tr 'A-Z_' 'a-z-')"
-MODE="${2:-image}"; [[ "$MODE" == "build" ]] && MODE=image
+MODE="${2:-installer}"
 [[ "$MODE" == "update-img" || "$MODE" == "updateimg" ]] && MODE=update-img
 if [[ "$DEVICE_ARG" == "update-img" || "$DEVICE_ARG" == "updateimg" ]]; then
   MODE=update-img; set -- "${2:-all}"
@@ -59,7 +58,8 @@ case "$DEVICE_ARG" in
   "")                  usage; exit 1 ;;
   *)                   echo "unknown device '${1}'" >&2; echo >&2; usage >&2; exit 1 ;;
 esac
-[[ "$MODE" == "image" || "$MODE" == "installer" || "$MODE" == "update" || "$MODE" == "update-img" ]] || { echo "unknown mode '${2}' (use image, installer, update or update-img)" >&2; echo >&2; usage >&2; exit 1; }
+[[ "$MODE" != "image" && "$MODE" != "build" ]] || { echo "the plain disk image build was removed: use 'installer' (first-boot installer image) or 'update' (offline update tar)" >&2; exit 1; }
+[[ "$MODE" == "installer" || "$MODE" == "update" || "$MODE" == "update-img" ]] || { echo "unknown mode '${2}' (use installer, update or update-img)" >&2; echo >&2; usage >&2; exit 1; }
 
 if [[ $EUID -ne 0 ]]; then
   command -v sudo >/dev/null || { echo "ERROR: this build needs root; run it as root or install sudo" >&2; exit 1; }
@@ -148,14 +148,13 @@ NGP_SRC="${NGP_SRC:-https://github.com/libretro/beetle-ngp-libretro/archive/${NG
 EMU_PKGS="retroarch,libretro-gambatte,libretro-mgba,libretro-snes9x,libretro-nestopia,libretro-beetle-wswan,libretro-core-info,liblzo2-2,libgl1-mesa-dri,libegl1,libegl-mesa0,libgles2,libgbm1,libsdl2-2.0-0,libopenal1"
 EXTRA_PKGS="${EXTRA_PKGS:-}"
 
-WORK="$HERE/work/$DEVICE"; OUT="$HERE/out"; IMG="$OUT/$DEVICE-rgos.img"
+WORK="$HERE/work/$DEVICE"; OUT="$HERE/out"; IMG="$OUT/$DEVICE-rgos-installer.img"
 [[ "$MODE" == "update" ]] && IMG="$WORK/update-scratch.img"
-[[ "$MODE" == "installer" ]] && IMG="$OUT/$DEVICE-rgos-installer.img"
 ROOTFS="$WORK/rootfs"
 
 need=(debootstrap losetup mksquashfs unsquashfs wget gunzip md5sum python3 readelf sfdisk truncate)
-[[ ( "$MODE" == "image" || "$MODE" == "installer" ) && "$PTABLE" == gpt ]] && need+=(sgdisk)
-[[ ( "$MODE" == "image" || "$MODE" == "installer" ) && "$COMPACT_IMAGE" == 1 ]] && need+=(mkfs.vfat blkid)
+[[ "$MODE" == "installer" && "$PTABLE" == gpt ]] && need+=(sgdisk)
+[[ "$MODE" == "installer" && "$COMPACT_IMAGE" == 1 ]] && need+=(mkfs.vfat blkid)
 [[ "$(uname -m)" == "aarch64" ]] || need+=(qemu-aarch64-static)
 [[ "$MODE" == "update-img" ]] && need=(wget gunzip)
 for t in "${need[@]}"; do
@@ -1262,7 +1261,7 @@ fi
 
 echo
 echo "Done: $IMG"
-[[ "$MODE" != "installer" ]] || echo "This is an INSTALLER image: write it to the SD card and boot. The first boot partitions the card, installs PortMaster and the cores (progress screen), then restarts into RG OS."
+echo "This is an INSTALLER image: write it to the SD card and boot. The first boot partitions the card, installs PortMaster and the cores (progress screen), then restarts into RG OS."
 echo "To go back to ROCKNIX's own init: copy extlinux/extlinux.conf.stock over extlinux/extlinux.conf on the card's FAT partition."
 echo "RG OS logs are copied to rgos-logs.txt on the card's FAT partition at 8, 28 and 58 s after boot."
 if [[ "$DEVICE" == "rg-rotate" ]]; then

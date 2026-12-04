@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-IMG="${1:-out/rg-rotate-rgos.img}"
+IMG="${1:-out/rg-rotate-rgos-installer.img}"
 [[ $EUID -eq 0 ]] || { echo "Run with sudo"; exit 1; }
 M="$(mktemp -d)"; L="$(losetup -Pf --show -r "$IMG")"
 trap 'umount "$M" 2>/dev/null; losetup -d "$L"; rmdir "$M"' EXIT

@@ -520,8 +520,21 @@ class Wiring(unittest.TestCase):
         self.assertIn("tools/mkpayload.py", b)
         self.assertIn("rgos-payload", b)
         self.assertIn('IMG="$OUT/$DEVICE-rgos-installer.img"', b)
-        self.assertIn("[image|installer|update]", b)
+        self.assertIn("[installer|update]", b)
+        self.assertNotIn("image|installer", b)
         self.assertTrue(os.path.isfile(os.path.join(ROOT, "tools", "mkpayload.py")))
+
+    def test_plain_image_mode_is_gone_and_refused_with_a_hint(self):
+        import subprocess
+        b = read("build.sh")
+        self.assertNotIn('"$MODE" == "image" ||', b)
+        self.assertNotIn("-rgos.img", b)
+        wf = read(".github", "workflows", "build-rgos.yml")
+        self.assertNotIn("- img", wf)
+        for mode in ("image", "build"):
+            r = subprocess.run(["bash", os.path.join(ROOT, "build.sh"), "rg-rotate", mode], capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0, mode)
+            self.assertIn("installer", r.stderr, mode)
 
     def test_installer_script_compiles_and_is_copied_by_the_build(self):
         compile(read("rgos", "rgos-installer"), "rgos-installer", "exec")

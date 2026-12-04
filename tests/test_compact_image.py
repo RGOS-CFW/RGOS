@@ -124,7 +124,7 @@ class BuildWiring(unittest.TestCase):
         with open(os.path.join(ROOT, "build.sh"), newline="") as f:
             self.b = f.read()
 
-    def test_build_compacts_image_and_installer_builds_not_update_tars(self):
+    def test_build_compacts_installer_builds_not_update_tars(self):
         self.assertIn("tools/compact-image.py", self.b)
         self.assertTrue(os.path.isfile(os.path.join(ROOT, "tools", "compact-image.py")))
         i = self.b.index("tools/compact-image.py")
