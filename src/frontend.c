@@ -1,10 +1,17 @@
-/* frontend: animated hell-themed background. A dark crimson sky (painted once), a low
- * band of flames that flickers along the bottom edge, and embers drifting up. Integer
- * maths only (no libm), all procedural, so there are no assets to ship. Nothing else
- * is drawn.
+/* frontend: animated hell-themed background.
  *
- * Each frame: copy the cached sky into a back buffer, draw only the flame band and the
- * embers on top, then copy the back buffer to the screen. */
+ * Flames are a small heat-field simulation, not a canned loop: heat is injected along
+ * the bottom edge, rises through a coarse grid while being averaged sideways (diffusion),
+ * pushed around by a drifting wind and eaten by scrolling turbulent cooling. Each frame the
+ * grid is smoothly upsampled and run through a black-body colour ramp, so tongues form,
+ * split, lean and die out on their own.
+ *
+ * Embers are particles: they are born inside hot cells, get lifted by the heat under
+ * them, then drift on turbulence while they cool from white-yellow to orange to dull red
+ * and fade out. They are drawn additively, with a soft halo and a short motion streak.
+ *
+ * Integer maths only (no libm), all procedural, no assets. Each frame: copy the cached sky
+ * into a back buffer, draw flames and embers on top, copy the result to the screen. */
 #include "frontend.h"
 
 #include <stdint.h>
@@ -12,7 +19,11 @@
 #include <string.h>
 
 #define MAXW 4096
-#define NEMBER_DIV 8                    /* one ember per this many logical pixels of width */
+#define MAXGW 1024
+#define MAXGH 256
+#define NH 128                          /* rows of the scrolling cooling texture (wraps) */
+#define TICK_MS 33                      /* simulation step */
+#define MAXEMB 512
 
 static struct fbi *SCREEN;
 static struct fbi BACK, SKYF;
@@ -20,10 +31,25 @@ static unsigned char *SKY_BUF, *BACK_BUF;
 static size_t SIZE;
 static int ROT, LW, LH;
 
-static int TOP[MAXW];                   /* flame tip row for each column (this frame) */
-static int FLK[MAXW];                   /* per-column heat flicker (this frame) */
 static int VIG[MAXW];                   /* vignette factor 0..256 for each column */
-static int HR[256], HG[256], HB[256];   /* fire colour for each heat value */
+static int HR[256], HG[256], HB[256];   /* black-body colour for each heat/temperature value */
+
+/* flame grid */
+static unsigned char H[MAXGH][MAXGW];   /* heat, row 0 = top of the band, GH-1 = source row */
+static unsigned char NZ[NH][MAXGW];     /* turbulent cooling texture */
+static int GW, GH, CELL, BANDTOP;
+static int GXI[MAXW], GXF[MAXW];        /* per pixel column: grid cell and 0..255 position inside it */
+static int WIND[MAXGH];                 /* sideways drift of each row this tick: -1, 0, 1 */
+static int TK;                          /* simulation tick counter */
+static unsigned LAST_MS;
+static int STARTED;
+
+static uint32_t RNG = 2463534242u;
+static uint32_t rnd(void)
+{
+    RNG ^= RNG << 13; RNG ^= RNG >> 17; RNG ^= RNG << 5;
+    return RNG;
+}
 
 static uint32_t hash(uint32_t x)
 {
@@ -64,18 +90,32 @@ static int vnoise2(int x, int t, int px, int pt, uint32_t seed)
     return top + (bot - top) * st / 256;
 }
 
+/* same, but tiles vertically with `ny` lattice cells so a scrolling texture can wrap */
+static int ntile(int x, int y, int px, int py, int ny, uint32_t seed)
+{
+    int ix = x / px, iy = y / py;
+    uint32_t a = (uint32_t)ix * 2654435761u, b = (uint32_t)(ix + 1) * 2654435761u;
+    uint32_t c = (uint32_t)(iy % ny) * 40503u ^ seed, d = (uint32_t)((iy + 1) % ny) * 40503u ^ seed;
+    int n00 = hash(a ^ c) & 255, n10 = hash(b ^ c) & 255;
+    int n01 = hash(a ^ d) & 255, n11 = hash(b ^ d) & 255;
+    int sx = smooth(x % px, px), sy = smooth(y % py, py);
+    int top = n00 + (n10 - n00) * sx / 256;
+    int bot = n01 + (n11 - n01) * sx / 256;
+    return top + (bot - top) * sy / 256;
+}
+
 static int lerp(int a, int b, int num, int den)
 {
     return a + (b - a) * num / den;
 }
 
-/* fire colour for heat 0..255: dark red -> red -> orange -> yellow */
+/* black-body-ish ramp, 0..255: dull red -> red -> orange -> yellow -> hot white */
 static void fire(int t, int *r, int *g, int *b)
 {
-    static const int S[4][4] = {
-        {0, 150, 8, 0}, {96, 232, 40, 0}, {176, 255, 130, 8}, {255, 255, 224, 110},
+    static const int S[5][4] = {
+        {0, 90, 0, 0}, {70, 200, 20, 0}, {130, 244, 80, 0}, {195, 255, 160, 30}, {255, 255, 238, 170},
     };
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         if (t <= S[i + 1][0]) {
             int span = S[i + 1][0] - S[i][0], n = t - S[i][0];
             *r = lerp(S[i][1], S[i + 1][1], n, span);
@@ -84,7 +124,7 @@ static void fire(int t, int *r, int *g, int *b)
             return;
         }
     }
-    *r = S[3][1]; *g = S[3][2]; *b = S[3][3];
+    *r = S[4][1]; *g = S[4][2]; *b = S[4][3];
 }
 
 static void sky_colour(int y, int vig, int *r, int *g, int *b)
@@ -92,6 +132,150 @@ static void sky_colour(int y, int vig, int *r, int *g, int *b)
     *r = lerp(8, 120, y, LH) * vig / 256;
     *g = lerp(0, 8, y, LH) * vig / 256;
     *b = lerp(2, 0, y, LH) * vig / 256;
+}
+
+/* ---------------------------------------------------------------- embers */
+
+struct ember {
+    int x, y, vx, vy;                   /* position (px) and velocity (px per tick), all in 1/256 */
+    int life, max, size;
+    uint32_t seed;
+};
+static struct ember EMB[MAXEMB];
+static int NEMB_TARGET;
+
+static void ember_spawn(void)
+{
+    int slot = -1;
+    for (int i = 0; i < NEMB_TARGET; i++) if (EMB[i].life <= 0) { slot = i; break; }
+    if (slot < 0) return;
+    int gx = (int)(rnd() % (uint32_t)GW);
+    int gy = GH / 3 + (int)(rnd() % (uint32_t)(GH / 2));              /* somewhere inside the fire */
+    if (H[gy][gx] < 110) return;                                      /* only born from hot cells */
+    struct ember *e = &EMB[slot];
+    int sc = LH * 256 / 720;                                          /* speeds are tuned for 720 rows */
+    e->x = (gx * CELL + (int)(rnd() % (uint32_t)CELL)) << 8;
+    e->y = (BANDTOP + gy * CELL) << 8;
+    e->vx = ((int)(rnd() % 513) - 256) * sc / 256 * 3 / 4;
+    e->vy = -(int)((1200 + rnd() % 1400) * sc / 256);
+    e->max = e->life = 50 + (int)(rnd() % 90);                        /* 1.6 .. 4.6 s */
+    e->size = 1 + (int)(rnd() % 3 == 0);
+    e->seed = rnd();
+}
+
+static void ember_tick(void)
+{
+    int sc = LH * 256 / 720;
+    for (int i = 0; i < NEMB_TARGET; i++) {
+        struct ember *e = &EMB[i];
+        if (e->life <= 0) continue;
+        int px = e->x >> 8, py = e->y >> 8;
+        int frac = e->life * 255 / e->max;
+        int lift = frac * 22 / 255;                                   /* cooling embers lose buoyancy */
+        int gx = px / CELL, gy = (py - BANDTOP) / CELL;
+        if (py >= BANDTOP && gx >= 0 && gx < GW && gy >= 0 && gy < GH)
+            lift += H[gy][gx] / 4;                                    /* the flames push them up */
+        e->vy -= lift * sc / 256;
+        e->vx += (vnoise2(px, TK * TICK_MS, 90, 420, e->seed) - 128) * sc / 256 / 5;   /* turbulence */
+        e->vx = e->vx * 244 / 256;                                    /* drag */
+        e->vy = e->vy * 246 / 256;
+        e->x += e->vx;
+        e->y += e->vy;
+        if (--e->life <= 0 || (e->y >> 8) < -8) e->life = 0;
+    }
+    for (int tries = 0; tries < 6; tries++) ember_spawn();            /* a few attempts per tick; cold cells refuse */
+}
+
+static void spot(int cx, int cy, int size, int r, int g, int b)   /* additive square */
+{
+    for (int dy = 0; dy < size; dy++)
+        for (int dx = 0; dx < size; dx++)
+            canvas_add(cx + dx - size / 2, cy + dy - size / 2, r, g, b);
+}
+
+static void ember_draw(int frame)
+{
+    int s0 = LW / 640 + 1;
+    for (int i = 0; i < NEMB_TARGET; i++) {
+        struct ember *e = &EMB[i];
+        if (e->life <= 0) continue;
+        int t = e->life * 255 / e->max;                               /* temperature 255 hot .. 0 dead */
+        int bright = 90 + t * 165 / 255;
+        if (t < 48) bright = bright * t / 48;                         /* fade out at the end */
+        bright = bright * (190 + (int)(hash(e->seed + (uint32_t)(frame / 3)) & 63)) / 255;   /* flicker */
+        int sz = s0 * e->size * (t + 70) / 325;
+        if (sz < 1) sz = 1;
+        int x = e->x >> 8, y = e->y >> 8;
+        int r = HR[t] * bright / 255, g = HG[t] * bright / 255, b = HB[t] * bright / 255;
+        spot(x, y, sz + 2 * s0, r / 6, g / 6, b / 6);                 /* soft halo */
+        spot(x - (e->vx >> 9), y - (e->vy >> 9), sz, r / 2, g / 2, b / 2);   /* motion streak */
+        spot(x, y, sz, r, g, b);                                      /* hot core */
+    }
+}
+
+/* ---------------------------------------------------------------- flames */
+
+static void flame_tick(void)
+{
+    int t = TK * TICK_MS;
+
+    for (int y = 0; y < GH; y++) {                                    /* wind: coherent in space and time */
+        int w = vnoise(y * 5 + TK * 2, 36, 0xA1) - 128;
+        WIND[y] = w > 36 ? 1 : w < -36 ? -1 : 0;
+    }
+
+    for (int x = 0; x < GW; x++) {                                    /* fuel: smooth, uneven, flickering */
+        int s1 = vnoise2(x, t, GW / 12 + 1, 600, 3);
+        int s2 = vnoise2(x, t, GW / 40 + 1, 200, 5);
+        int src = 120 + (s1 * 2 + s2 * 2) / 4 * 135 / 255;
+        H[GH - 1][x] = (unsigned char)src;
+    }
+
+    for (int y = 0; y < GH - 1; y++) {                                /* top to bottom: reads rows not yet updated */
+        const unsigned char *below = H[y + 1];
+        const unsigned char *nz = NZ[(y + TK) % NH];
+        int wy = WIND[y];
+        int fade = y < 10 ? (10 - y) * 3 : 0;                         /* heat dies out before the top of the band: no clipped tips */
+        for (int x = 0; x < GW; x++) {
+            uint32_t r = rnd();
+            int xs = x + wy;
+            if (!(r & 7)) xs += (r & 8) ? 1 : -1;                   /* small random jitter */
+            xs = xs < 0 ? xs + GW : xs >= GW ? xs - GW : xs;          /* the grid wraps sideways: no edge artefacts */
+            int xl = xs > 0 ? xs - 1 : GW - 1, xr = xs < GW - 1 ? xs + 1 : 0;
+            int v = (below[xl] + 6 * below[xs] + below[xr]) >> 3;
+            int c = 1 + ((nz[x] * nz[x]) >> 12) + fade;               /* turbulent cooling, contrasty */
+            H[y][x] = (unsigned char)(v > c ? v - c : 0);
+        }
+    }
+    ember_tick();
+    TK++;
+}
+
+static void flame_draw(void)
+{
+    for (int y = BANDTOP; y < LH; y++) {
+        int gy = (y - BANDTOP) / CELL, fy = (y - BANDTOP) % CELL * 256 / CELL;
+        const unsigned char *r0 = H[gy], *r1 = H[gy + 1 < GH ? gy + 1 : gy];
+        for (int x = 0; x < LW; x++) {
+            int gx = GXI[x < MAXW ? x : MAXW - 1], fx = GXF[x < MAXW ? x : MAXW - 1];
+            int top = r0[gx] + ((r0[gx + 1] - r0[gx]) * fx >> 8);
+            int bot = r1[gx] + ((r1[gx + 1] - r1[gx]) * fx >> 8);
+            int h = top + ((bot - top) * fy >> 8);
+            if (h < 16) continue;                                     /* cold: just sky */
+            int e = (h - 16) * 256 / 90;                              /* how much light the cell emits */
+            if (e > 256) e = 256;
+            int vig = VIG[x < MAXW ? x : MAXW - 1];
+            int r, g, b;
+            sky_colour(y, vig, &r, &g, &b);
+            r += (HR[h] * vig >> 8) * e >> 8;                         /* fire adds light, it never darkens the sky */
+            g += (HG[h] * vig >> 8) * e >> 8;
+            b += (HB[h] * vig >> 8) * e >> 8;
+            if (r > 255) r = 255;
+            if (g > 255) g = 255;
+            if (b > 255) b = 255;
+            canvas_put(x, y, canvas_color(r, g, b));
+        }
+    }
 }
 
 int frontend_init(struct fbi *screen, int rot)
@@ -111,88 +295,49 @@ int frontend_init(struct fbi *screen, int rot)
     LH = canvas_height();
 
     for (int x = 0; x < LW && x < MAXW; x++) {
-        int dx = (2 * x - LW) * 256 / LW;                 /* vignette: darker towards the sides */
+        int dx = (2 * x - LW) * 256 / LW;                             /* vignette: darker towards the sides */
         if (dx < 0) dx = -dx;
         VIG[x] = 256 - dx * dx / 1024;
     }
     for (int i = 0; i < 256; i++) fire(i, &HR[i], &HG[i], &HB[i]);
 
-    for (int y = 0; y < LH; y++) {                        /* sky, painted once */
+    for (int y = 0; y < LH; y++) {                                    /* sky, painted once */
         for (int x = 0; x < LW; x++) {
             int r, g, b;
             sky_colour(y, VIG[x < MAXW ? x : MAXW - 1], &r, &g, &b);
             canvas_put(x, y, canvas_color(r, g, b));
         }
     }
-    return 0;
-}
 
-static void draw_embers(int t)
-{
-    int n = LW / NEMBER_DIV, s = LW / 320 + 1;
-    for (int i = 0; i < n; i++) {
-        uint32_t h = hash((uint32_t)i * 73856093u ^ 0xE3Bu);
-        int x0 = (int)(h % (uint32_t)LW);
-        int y0 = (int)(hash(h ^ 0x51u) % (uint32_t)LH);
-        int speed = LH / 12 + (int)((h >> 20) % (uint32_t)(LH / 8 + 1));   /* px per second, upwards */
-        int rise = (int)((int64_t)speed * t / 1000 % LH);
-        int y = ((y0 - rise) % LH + LH) % LH;
-        int sway = (vnoise(t / 14 + i * 131, 60, h) - 128) * LW / 6400;    /* slow side to side drift */
-        int x = x0 + sway;
-        if (((t / 120) + i * 7) % 11 == 0) continue;                       /* occasional blink */
-        int k = y * 255 / LH;                                              /* brighter closer to the fire */
-        int dim = 70 + k * 185 / 255;
-        int size = (h & 0x100000) ? s * 2 : s;
-        uint32_t c = canvas_color(255 * dim / 255, (60 + k * 110 / 255) * dim / 255, 10);
-        for (int dy = 0; dy < size; dy++)
-            for (int dx = 0; dx < size; dx++)
-                canvas_put(x + dx, y + dy, c);
-    }
+    /* flame grid: ~320 cells across whatever the screen width is */
+    CELL = LW / 320 > 1 ? LW / 320 : 1;
+    while ((LW - 1) / CELL + 2 > MAXGW) CELL++;
+    GW = (LW - 1) / CELL + 2;
+    GH = LH * 40 / 100 / CELL;
+    if (GH > MAXGH) GH = MAXGH;
+    BANDTOP = LH - GH * CELL;
+    for (int x = 0; x < LW && x < MAXW; x++) { GXI[x] = x / CELL; GXF[x] = x % CELL * 256 / CELL; }
+    for (int y = 0; y < NH; y++)
+        for (int x = 0; x < GW; x++)
+            NZ[y][x] = (unsigned char)((ntile(x, y, GW / 16 + 1, 32, NH / 32, 0x11) * 2 +
+                                        ntile(x, y, GW / 48 + 1, 16, NH / 16, 0x22)) / 3);
+    NEMB_TARGET = LW / 8 < MAXEMB ? LW / 8 : MAXEMB;
+    for (int i = 0; i < 160; i++) flame_tick();                       /* warm up: start with a fire already burning */
+    return 0;
 }
 
 void frontend_frame(unsigned ms)
 {
-    int t = (int)(ms & 0x3fffffff);
+    if (!STARTED) { LAST_MS = ms; STARTED = 1; }
+    for (int n = 0; ms - LAST_MS >= TICK_MS && n < 4; n++) {          /* fixed-step simulation, catches up if late */
+        flame_tick();
+        LAST_MS += TICK_MS;
+    }
+    if (ms - LAST_MS >= TICK_MS) LAST_MS = ms;                        /* too far behind: skip ahead */
+
     memcpy(BACK_BUF, SKY_BUF, SIZE);
     canvas_begin(&BACK, ROT);
-
-    /* flame silhouette: three octaves of noise that also change over time. Low and small:
-     * tips reach 8%..30% of the way up the screen. */
-    int n = LW < MAXW ? LW : MAXW, ymin = LH;
-    for (int x = 0; x < n; x++) {
-        int h = (vnoise2(x, t, LW / 8 + 1, 900, 11) * 5 + vnoise2(x, t, LW / 20 + 1, 450, 23) * 3 +
-                 vnoise2(x, t, LW / 60 + 1, 220, 37) * 2) / 10;     /* 0..255 */
-        TOP[x] = LH - LH * (8 + h * 22 / 255) / 100;
-        if (TOP[x] < ymin) ymin = TOP[x];
-        FLK[x] = (vnoise2(x, t, LW / 30 + 1, 130, 77) - 128) / 6;
-    }
-    int fh = LH * 30 / 100 + 1;                                     /* depth over which heat ramps up */
-    int soft = LH / 30 + 1;                                         /* soft edge at the flame tips */
-    int hinv = (int)(255 * 65536LL / fh), ainv = (int)(255 * 65536LL / soft);
-    int rise = (int)((int64_t)t * LH / 2500);                       /* wobble climbs the flames */
-
-    for (int y = ymin; y < LH; y++) {
-        /* each row is shifted sideways a little, which turns straight spikes into licks */
-        int wig = (vnoise(y + rise, LH / 12 + 1, 5) - 128) * LW / 3072 +
-                  (vnoise(y + rise * 2, LH / 40 + 1, 9) - 128) * LW / 12288;
-        for (int x = 0; x < LW; x++) {
-            int xi = x + wig;
-            xi = xi < 0 ? 0 : xi >= LW ? LW - 1 : xi;
-            if (xi >= MAXW) xi = MAXW - 1;
-            int d = y - TOP[xi];
-            if (d <= 0) continue;                                   /* sky: already in the back buffer */
-            int a = d * ainv >> 16;     if (a > 255) a = 255;
-            int heat = (d * hinv >> 16) + FLK[xi];
-            heat = heat < 0 ? 0 : heat > 255 ? 255 : heat;
-            int r, g, b, vig = VIG[x < MAXW ? x : MAXW - 1];
-            sky_colour(y, vig, &r, &g, &b);
-            r += (HR[heat] * vig / 256 - r) * a / 255;
-            g += (HG[heat] * vig / 256 - g) * a / 255;
-            b += (HB[heat] * vig / 256 - b) * a / 255;
-            canvas_put(x, y, canvas_color(r, g, b));
-        }
-    }
-    draw_embers(t);
-
+    flame_draw();
+    ember_draw(TK);
     memcpy(SCREEN->p, BACK_BUF, SIZE);
 }

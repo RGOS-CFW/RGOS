@@ -26,21 +26,43 @@ uint32_t canvas_color(int r, int g, int b)
            ((uint32_t)(b >> (8 - CV->bl)) << CV->bo) | PAD;
 }
 
-static void put(int px, int py, uint32_t c)
+static unsigned char *addr(int px, int py)
 {
-    if (px < 0 || py < 0 || px >= CV->w || py >= CV->h) return;
-    unsigned char *q = CV->p + (size_t)py * CV->stride + (size_t)px * (CV->bpp / 8);
+    if (px < 0 || py < 0 || px >= CV->w || py >= CV->h) return 0;
+    return CV->p + (size_t)py * CV->stride + (size_t)px * (CV->bpp / 8);
+}
+
+static unsigned char *phys(int x, int y)   /* logical (rotated) coordinates -> physical pixel */
+{
+    switch (ROT) {
+    case 90:  return addr(CV->w - 1 - y, x);
+    case 180: return addr(CV->w - 1 - x, CV->h - 1 - y);
+    case 270: return addr(y, CV->h - 1 - x);
+    default:  return addr(x, y);
+    }
+}
+
+static void store(unsigned char *q, uint32_t c)
+{
     if (CV->bpp == 32) { *(uint32_t *)q = c; return; }
     for (int i = 0; i < CV->bpp / 8; i++) q[i] = (c >> (8 * i)) & 0xFF;
 }
 
-/* logical (rotated) coordinates -> physical pixel */
 void canvas_put(int x, int y, uint32_t c)
 {
-    switch (ROT) {
-    case 90:  put(CV->w - 1 - y, x, c); break;
-    case 180: put(CV->w - 1 - x, CV->h - 1 - y, c); break;
-    case 270: put(y, CV->h - 1 - x, c); break;
-    default:  put(x, y, c);
-    }
+    unsigned char *q = phys(x, y);
+    if (q) store(q, c);
+}
+
+void canvas_add(int x, int y, int r, int g, int b)
+{
+    unsigned char *q = phys(x, y);
+    if (!q) return;
+    uint32_t px = 0;
+    for (int i = 0; i < CV->bpp / 8; i++) px |= (uint32_t)q[i] << (8 * i);
+    int cr = (int)((px >> CV->ro) & ((1u << CV->rl) - 1)) << (8 - CV->rl);
+    int cg = (int)((px >> CV->go) & ((1u << CV->gl) - 1)) << (8 - CV->gl);
+    int cb = (int)((px >> CV->bo) & ((1u << CV->bl) - 1)) << (8 - CV->bl);
+    cr += r; cg += g; cb += b;
+    store(q, canvas_color(cr > 255 ? 255 : cr, cg > 255 ? 255 : cg, cb > 255 ? 255 : cb));
 }

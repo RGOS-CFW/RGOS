@@ -17,5 +17,6 @@ int canvas_width(void);                      /* logical size */
 int canvas_height(void);
 uint32_t canvas_color(int r, int g, int b);  /* 0..255 per channel */
 void canvas_put(int x, int y, uint32_t c);   /* logical coordinates, clipped */
+void canvas_add(int x, int y, int r, int g, int b);   /* add light to what is there (saturates) */
 
 #endif
