@@ -290,20 +290,82 @@ def cmd_repack(a):
     print(f"boot.img repacked: {len(new)} bytes, ramdisk {len(ramdisk)}")
 
 
-def make_share(lay, mib):
-    """Build a FAT32 filesystem for the partition named SHARE in Knulli's table. Returns
-    (byte offset, image bytes) or None (with a warning) if it cannot be done."""
+def add_share_partition(head, mib):
+    """Make sure the primary GPT has a partition named SHARE. Knulli's table has none (boot, env,
+    env-redund, boot-resource, userdata), so the last partition (userdata) is renamed SHARE. When the
+    one before it is the huge boot-resource partition (it is never written to the image, so it is
+    just empty space), that is cut down to 16 MiB and SHARE slides down behind it, which keeps the
+    image small. GPT entry array and header CRCs are recomputed. Returns (head, partition) or
+    (head, None) with a warning."""
+    import zlib
+    if head[SECTOR:SECTOR + 8] != b"EFI PART":
+        print("warning: Knulli image has no GPT; cannot create the SHARE partition.", flush=True)
+        return head, None
+    parts = parse_partitions(head)
+    for p in parts:
+        if p["name"].upper() == "SHARE":
+            return head, p
+    if len(parts) < 3:
+        print("warning: Knulli's partition table is too small to take a SHARE partition from.", flush=True)
+        return head, None
+    entries_lba, n, esize = gpt_info(head)
+    base = entries_lba * SECTOR
+    if base + n * esize > len(head) or esize < 128:
+        print("warning: GPT entry array is not fully inside the saved head; no SHARE partition.", flush=True)
+        return head, None
+    hdr = bytearray(head[SECTOR:2 * SECTOR])
+    hsize, = struct.unpack_from("<I", hdr, 12)
+    first_usable, last_usable = struct.unpack_from("<QQ", hdr, 40)
+
+    ordered = sorted(parts, key=lambda p: p["start"])
+    target = ordered[-1]
+    prev = ordered[-2]
+    start, end = target["start"], target["end"]
+    new_prev_end = None
+    if prev["name"] == "boot-resource" and (prev["end"] - prev["start"] + 1) * SECTOR > 64 * MIB:
+        new_prev_end = prev["start"] + 16 * MIB // SECTOR - 1
+        start = new_prev_end + 1
+        end = last_usable                                     # the room the shrink freed may be used
+    want = mib * MIB // SECTOR
+    end = min(end, start + want - 1)
+    if end <= start:
+        print("warning: no room for a SHARE partition.", flush=True)
+        return head, None
+
+    buf = bytearray(head)
+    def put_entry(idx, first=None, last=None, name=None):
+        o = base + (idx - 1) * esize
+        if first is not None:
+            struct.pack_into("<Q", buf, o + 32, first)
+        if last is not None:
+            struct.pack_into("<Q", buf, o + 40, last)
+        if name is not None:
+            buf[o + 56:o + 128] = name.encode("utf-16-le").ljust(72, b"\0")[:72]
+    if new_prev_end is not None:
+        put_entry(prev["index"], last=new_prev_end)
+    put_entry(target["index"], first=start, last=end, name="SHARE")
+
+    struct.pack_into("<I", hdr, 88, zlib.crc32(bytes(buf[base:base + n * esize])) & 0xFFFFFFFF)
+    struct.pack_into("<I", hdr, 16, 0)
+    struct.pack_into("<I", hdr, 16, zlib.crc32(bytes(hdr[:hsize])) & 0xFFFFFFFF)
+    buf[SECTOR:SECTOR + len(hdr)] = hdr
+    print(f"GPT: partition #{target['index']} ('{target['name']}') is now SHARE, "
+          f"LBA {start}-{end} ({(end - start + 1) * SECTOR // MIB} MiB)"
+          + (f"; #{prev['index']} ('{prev['name']}') cut to 16 MiB" if new_prev_end is not None else ""),
+          flush=True)
+    return bytes(buf), {"index": target["index"], "name": "SHARE", "start": start, "end": end}
+
+
+def make_share(part, mib):
+    """Build a FAT32 filesystem for the SHARE partition. Returns (byte offset, image bytes) or None
+    (with a warning) if it cannot be done."""
     import shutil
     import subprocess
     import tempfile
-    part = next((p for p in lay.get("partitions", []) if p["name"].upper() == "SHARE"), None)
     if not part:
-        names = ", ".join(repr(p["name"]) for p in lay.get("partitions", [])) or "none"
-        print(f"warning: no partition named SHARE in Knulli's table (found: {names}); "
-              "the image has no ROM partition. Create one named SHARE (FAT32) yourself.", flush=True)
         return None
     for tool in ("mkfs.vfat", "mmd"):
-        if not shutil.which(tool):
+        if not shutil.which(tool, path=os.environ.get("PATH", "") + ":/sbin:/usr/sbin"):
             print(f"warning: {tool} not found (apt install dosfstools mtools): "
                   "SHARE partition left unformatted.", flush=True)
             return None
@@ -313,7 +375,8 @@ def make_share(lay, mib):
         img = os.path.join(td, "share.img")
         with open(img, "wb") as f:
             f.truncate(size)
-        subprocess.run(["mkfs.vfat", "-F", "32", "-n", "SHARE", img], check=True,
+        mkfs = shutil.which("mkfs.vfat", path=os.environ.get("PATH", "") + ":/sbin:/usr/sbin")
+        subprocess.run([mkfs, "-F", "32", "-n", "SHARE", img], check=True,
                        stdout=subprocess.DEVNULL)
         subprocess.run(["mmd", "-i", img, "::roms", "::roms/nes", "::saves", "::states", "::bios"],
                        check=True)
@@ -333,6 +396,12 @@ def cmd_assemble(a):
         boot = f.read()
     if len(head) != lay["p1_offset"]:
         die("head.bin size does not match partition 1 offset")
+    share_part = None
+    if a.share_mib:
+        head, share_part = add_share_partition(head, a.share_mib)
+        if share_part is None:
+            die("could not create the SHARE partition (see warning above); "
+                "SHARE_MIB=0 builds an image without one")
     if len(boot) > lay["p1_size"]:
         die(f"boot.img ({len(boot)} B) does not fit partition 1 ({lay['p1_size']} B)")
     with open(a.output, "wb") as out:
@@ -344,7 +413,7 @@ def cmd_assemble(a):
             with open(env_path, "rb") as f:
                 out.write(f.read())
         end = out.tell()
-        share = make_share(lay, a.share_mib) if a.share_mib else None
+        share = make_share(share_part, a.share_mib) if share_part else None
         if share:
             off, data = share
             if off < end:
