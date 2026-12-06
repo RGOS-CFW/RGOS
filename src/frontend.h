@@ -1,4 +1,4 @@
-/* frontend: what RG OS shows on screen. Right now that is only an animated background. */
+/* frontend: what RG OS shows on screen. An animated background with the launcher buttons on top. */
 #ifndef FRONTEND_H
 #define FRONTEND_H
 

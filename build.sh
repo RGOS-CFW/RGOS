@@ -14,7 +14,9 @@
 #     as the boot.img ramdisk:
 #       init.c      PID 1: mounts, finds /dev/fb0, runs the ~30 fps frame loop, feeds the watchdog
 #       canvas.c    framebuffer drawing layer (pixel formats, panel rotation)
-#       frontend.c  the frontend: currently just an animated hell-themed background (simulated flames + particle embers)
+#       frontend.c  the frontend: animated hell-themed background (simulated flames + particle embers)
+#       launcher.c  the four menu buttons (Games, Settings, Restart, Power Off), drawn procedurally
+#       font.c      5x7 pixel font used for the button labels
 #   * a rewritten kernel command line (panic=0, rdinit=/init)
 #   * tools/knulli_tool.py: image fetching, boot.img repacking, cpio packing
 #     and final assembly

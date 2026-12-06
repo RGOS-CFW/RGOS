@@ -66,3 +66,18 @@ void canvas_add(int x, int y, int r, int g, int b)
     cr += r; cg += g; cb += b;
     store(q, canvas_color(cr > 255 ? 255 : cr, cg > 255 ? 255 : cg, cb > 255 ? 255 : cb));
 }
+
+void canvas_blend(int x, int y, int r, int g, int b, int a)
+{
+    unsigned char *q = phys(x, y);
+    if (!q || a <= 0) return;
+    uint32_t px = 0;
+    for (int i = 0; i < CV->bpp / 8; i++) px |= (uint32_t)q[i] << (8 * i);
+    int cr = (int)((px >> CV->ro) & ((1u << CV->rl) - 1)) << (8 - CV->rl);
+    int cg = (int)((px >> CV->go) & ((1u << CV->gl) - 1)) << (8 - CV->gl);
+    int cb = (int)((px >> CV->bo) & ((1u << CV->bl) - 1)) << (8 - CV->bl);
+    cr += (r - cr) * a / 256;
+    cg += (g - cg) * a / 256;
+    cb += (b - cb) * a / 256;
+    store(q, canvas_color(cr, cg, cb));
+}

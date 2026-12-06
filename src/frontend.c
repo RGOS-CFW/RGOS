@@ -14,6 +14,8 @@
  * into a back buffer, draw flames and embers on top, copy the result to the screen. */
 #include "frontend.h"
 
+#include "launcher.h"
+
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -308,6 +310,8 @@ int frontend_init(struct fbi *screen, int rot)
             canvas_put(x, y, canvas_color(r, g, b));
         }
     }
+
+    launcher_draw();                                                  /* the buttons live in the cached background */
 
     /* flame grid: ~320 cells across whatever the screen width is */
     CELL = LW / 320 > 1 ? LW / 320 : 1;
