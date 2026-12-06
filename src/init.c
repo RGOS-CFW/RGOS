@@ -15,15 +15,19 @@
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <signal.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "canvas.h"
 #include "frontend.h"
+#include "games.h"
 #include "input.h"
 
 #ifdef RGOS_SELFTEST
-/* host test: ./rgos_self [rot] [ms] [frames] [selected button] [1 = open it] > out.ppm
+/* host test: ./rgos_self [rot] [ms] [frames] [selected button] [1 = open it] [1 = open system] [extra args = rows down] > out.ppm
+ * (set RGOS_SHARE=/some/dir to use a folder with roms/nes/ instead of the SHARE partition)
  * renders `frames` frames (default 1) 33 ms apart, ending at time `ms`, and dumps the last */
 int main(int argc, char **argv)
 {
@@ -38,6 +42,8 @@ int main(int argc, char **argv)
     if (frontend_init(&f, rot)) return 1;
     for (int i = 0; i < sel; i++) frontend_input(IN_NEXT);
     if (open) frontend_input(IN_ACCEPT);
+    if (argc > 6 && atoi(argv[6])) frontend_input(IN_ACCEPT);       /* into the first system's ROM list */
+    for (int i = 7; i < argc; i++) frontend_input(IN_DOWN);           /* ...and down it, one row per extra argument */
     for (int i = 0; i < frames; i++) frontend_frame(ms + (unsigned)(i * 33));
     printf("P6\n%d %d\n255\n", f.w, f.h);
     for (int y = 0; y < f.h; y++)
@@ -75,11 +81,49 @@ static void hold(void)
     for (;;) { wdt_feed(); sleep(2); }
 }
 
+/* Run a game in RetroArch and wait for it. The frontend stays asleep meanwhile, but the watchdog is
+ * still fed and the exit chord (Select + Start, or Menu, held a second) asks RetroArch to quit. */
+static void run_game(int sys, int rom, int tty, int fb, struct fb_var_screeninfo *v)
+{
+    char *const *argv = games_argv(sys, rom);
+    if (!argv) return;
+    games_write_diagnostics();
+    pid_t pid = fork();
+    if (pid < 0) return;
+    if (pid == 0) {
+        int lf = open(games_log_path(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        int nul = open("/dev/null", O_RDONLY);
+        if (nul >= 0) dup2(nul, 0);
+        if (lf >= 0) { dup2(lf, 1); dup2(lf, 2); }
+        setenv("HOME", "/tmp", 1);
+        setenv("LD_LIBRARY_PATH", "/usr/lib:/lib", 1);
+        setenv("SDL_VIDEODRIVER", "fbcon", 1);
+        setenv("SDL_FBDEV", "/dev/fb0", 1);
+        setenv("SDL_NOMOUSE", "1", 1);
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    unsigned last_feed = 0, term_at = 0;
+    for (;;) {
+        unsigned t = now_ms();
+        if (t - last_feed >= 1000) { wdt_feed(); last_feed = t; }
+        input_update(t);
+        if (!term_at && input_exit_chord(t)) { kill(pid, SIGTERM); term_at = t ? t : 1; }
+        if (term_at && t - term_at > 3000) kill(pid, SIGKILL);
+        if (waitpid(pid, NULL, WNOHANG) == pid) break;
+        usleep(33000);
+    }
+    while (input_next() != IN_NONE) {}                    /* presses made during the game are not menu input */
+    if (tty >= 0) ioctl(tty, KDSETMODE, KD_GRAPHICS);     /* take the screen back */
+    ioctl(fb, FBIOPUT_VSCREENINFO, v);
+}
+
 int main(void)
 {
     mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
     mount("proc", "/proc", "proc", 0, NULL);
     mount("sysfs", "/sys", "sysfs", 0, NULL);
+    mount("tmpfs", "/tmp", "tmpfs", 0, "size=16m");
     wdt_feed();
 
     int fd = -1;
@@ -118,11 +162,17 @@ int main(void)
         input_update(t0);
         for (int ev; (ev = input_next()) != IN_NONE;) {
             int act = frontend_input(ev);
-            if (act == 2 || act == 3) {                   /* Restart / Power Off */
+            if (act == ACT_RESTART || act == ACT_POWEROFF) {
                 sync();
-                reboot(act == 2 ? RB_AUTOBOOT : RB_POWER_OFF);
-            }                                             /* Games / Settings: nothing to launch yet */
+                reboot(act == ACT_RESTART ? RB_AUTOBOOT : RB_POWER_OFF);
+            } else if (act == ACT_LAUNCH) {
+                int sys, rom;
+                frontend_launch_target(&sys, &rom);
+                run_game(sys, rom, tty, fd, &v);
+                break;                                    /* drop the rest of the queue, redraw */
+            }
         }
+        while (waitpid(-1, NULL, WNOHANG) > 0) {}         /* PID 1 reaps strays */
         frontend_frame(t0);
         ioctl(fd, FBIOPAN_DISPLAY, &v);
         if (t0 - last_feed >= 1000) { wdt_feed(); last_feed = t0; }

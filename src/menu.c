@@ -5,7 +5,8 @@
 #include "canvas.h"
 #include "font.h"
 
-static const char *const TITLE[MENU_COUNT] = {"Games", "Settings"};
+#include <stdio.h>
+#include <string.h>
 
 #define SS 3
 
@@ -71,18 +72,88 @@ void menu_draw_panel(void)
     }
 }
 
-void menu_draw_text(int m)
+static int text_scale(void) { int sc = canvas_height() / 240; return sc > 0 ? sc : 1; }
+
+static int title_height(void) { int t = canvas_height() / 100; return 7 * (t > 0 ? t : 1); }
+
+void menu_draw_header(const char *title, const char *hint)
 {
-    if (m < 0 || m >= MENU_COUNT) return;
     int x, y, w, h;
     panel_rect(&x, &y, &w, &h);
     int lh = canvas_height();
     int pad = lh * 4 / 100;
 
-    int ts = lh / 100 > 0 ? lh / 100 : 1;                 /* title */
-    font_draw(x + pad, y + pad, TITLE[m], ts, 255, 234, 212);
+    int ts = lh / 100 > 0 ? lh / 100 : 1;                 /* title, shrunk until it fits */
+    while (ts > 1 && font_width(title, ts) > w - 2 * pad) ts--;
+    font_draw(x + pad, y + pad, title, ts, 255, 234, 212);
 
-    const char *hint = "B Back";
-    int hs = lh / 240 > 0 ? lh / 240 : 1;
+    int hs = text_scale();
     font_draw(x + w - pad - font_width(hint, hs), y + h - pad - font_height(hs), hint, hs, 200, 140, 110);
+}
+
+static void list_area(int *x, int *y, int *w, int *h, int *rowh)
+{
+    int px, py, pw, ph;
+    panel_rect(&px, &py, &pw, &ph);
+    int lh = canvas_height(), pad = lh * 4 / 100, sc = text_scale();
+    *rowh = 7 * sc + 4 * sc;
+    *x = px + pad;
+    *y = py + pad + title_height() + pad / 2;
+    *w = pw - 2 * pad;
+    *h = py + ph - pad - 7 * sc - pad / 2 - *y;           /* leaves room for the hint line */
+}
+
+int menu_list_rows(void)
+{
+    int x, y, w, h, rowh;
+    list_area(&x, &y, &w, &h, &rowh);
+    int n = h / rowh;
+    return n > 0 ? n : 1;
+}
+
+void menu_draw_list(int n, int sel, int top, menu_item_fn item)
+{
+    int x, y, w, h, rowh;
+    list_area(&x, &y, &w, &h, &rowh);
+    int rows = menu_list_rows(), sc = text_scale();
+    int sbw = sc * 2;                                     /* scrollbar width */
+    for (int r = 0; r < rows && top + r < n; r++) {
+        int i = top + r, ry = y + r * rowh;
+        int on = i == sel;
+        if (on) {
+            for (int py = ry; py < ry + rowh - sc; py++)
+                for (int px = x; px < x + w - 4 * sbw; px++)
+                    canvas_blend(px, py, 255, 120, 30, 70);
+            for (int py = ry; py < ry + rowh - sc; py++)  /* hot bar on the left edge */
+                for (int px = x; px < x + 2 * sc; px++) canvas_blend(px, py, 255, 200, 120, 230);
+        }
+        char buf[96];
+        snprintf(buf, sizeof buf, "%s", item(i));
+        int avail = w - 4 * sbw - 6 * sc - 2 * sc;
+        if (font_width(buf, sc) > avail) {                /* cut and mark */
+            size_t len = strlen(buf);
+            while (len > 3 && font_width(buf, sc) > avail - font_width("...", sc)) buf[--len] = 0;
+            while (len > 0 && buf[len - 1] == ' ') buf[--len] = 0;
+            strcat(buf, "...");
+        }
+        font_draw(x + 5 * sc, ry + 2 * sc - sc / 2, buf, sc, on ? 255 : 215, on ? 240 : 180, on ? 220 : 150);
+    }
+    if (n > rows) {                                       /* scrollbar */
+        int bx = x + w - sbw;
+        int th = h * rows / n < 3 * sc ? 3 * sc : h * rows / n;
+        int ty = y + (h - th) * top / (n - rows);
+        for (int py = y; py < y + h; py++)
+            for (int px = bx; px < bx + sbw; px++) canvas_blend(px, py, 255, 160, 80, 30);
+        for (int py = ty; py < ty + th; py++)
+            for (int px = bx; px < bx + sbw; px++) canvas_blend(px, py, 255, 200, 120, 200);
+    }
+}
+
+void menu_draw_message(const char *text)
+{
+    int x, y, w, h;
+    panel_rect(&x, &y, &w, &h);
+    int sc = text_scale();
+    while (sc > 1 && font_width(text, sc) > w - 8 * sc) sc--;
+    font_draw(x + w / 2 - font_width(text, sc) / 2, y + h / 2 - font_height(sc) / 2, text, sc, 215, 180, 150);
 }

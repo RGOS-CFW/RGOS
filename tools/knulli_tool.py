@@ -267,7 +267,8 @@ def cmd_fetch(a):
             f.write(env)
     with open(os.path.join(a.outdir, "layout.json"), "w") as f:
         json.dump({"p1_offset": p1_off, "p1_size": p1_size,
-                   "p2_offset": p2_off, "p2_size": p2_size, "env": bool(env)}, f)
+                   "p2_offset": p2_off, "p2_size": p2_size, "env": bool(env),
+                   "partitions": [{"name": p["name"], "start": p["start"], "end": p["end"]} for p in parts]}, f)
 
 
 def cmd_repack(a):
@@ -287,6 +288,40 @@ def cmd_repack(a):
     with open(a.output, "wb") as f:
         f.write(new)
     print(f"boot.img repacked: {len(new)} bytes, ramdisk {len(ramdisk)}")
+
+
+def make_share(lay, mib):
+    """Build a FAT32 filesystem for the partition named SHARE in Knulli's table. Returns
+    (byte offset, image bytes) or None (with a warning) if it cannot be done."""
+    import shutil
+    import subprocess
+    import tempfile
+    part = next((p for p in lay.get("partitions", []) if p["name"].upper() == "SHARE"), None)
+    if not part:
+        names = ", ".join(repr(p["name"]) for p in lay.get("partitions", [])) or "none"
+        print(f"warning: no partition named SHARE in Knulli's table (found: {names}); "
+              "the image has no ROM partition. Create one named SHARE (FAT32) yourself.", flush=True)
+        return None
+    for tool in ("mkfs.vfat", "mmd"):
+        if not shutil.which(tool):
+            print(f"warning: {tool} not found (apt install dosfstools mtools): "
+                  "SHARE partition left unformatted.", flush=True)
+            return None
+    size = min((part["end"] - part["start"] + 1) * SECTOR, mib * MIB)
+    size -= size % SECTOR
+    with tempfile.TemporaryDirectory() as td:
+        img = os.path.join(td, "share.img")
+        with open(img, "wb") as f:
+            f.truncate(size)
+        subprocess.run(["mkfs.vfat", "-F", "32", "-n", "SHARE", img], check=True,
+                       stdout=subprocess.DEVNULL)
+        subprocess.run(["mmd", "-i", img, "::roms", "::roms/nes", "::saves", "::states", "::bios"],
+                       check=True)
+        with open(img, "rb") as f:
+            data = f.read()
+    print(f"SHARE: FAT32, {size // MIB} MiB at sector {part['start']} "
+          f"(partition is {(part['end'] - part['start'] + 1) * SECTOR // MIB} MiB)", flush=True)
+    return part["start"] * SECTOR, data
 
 
 def cmd_assemble(a):
@@ -309,34 +344,71 @@ def cmd_assemble(a):
             with open(env_path, "rb") as f:
                 out.write(f.read())
         end = out.tell()
+        share = make_share(lay, a.share_mib) if a.share_mib else None
+        if share:
+            off, data = share
+            if off < end:
+                die(f"SHARE partition at {off} overlaps the data written so far ({end})")
+            out.seek(off)
+            out.write(data)
+            end = out.tell()
         out.truncate(pad(end, SECTOR))
     print(f"image written: {a.output} ({os.path.getsize(a.output)} bytes)")
 
 
+def newc(ino, name, mode, rmaj, rmin, data):
+    nm = name.encode() + b"\0"
+    out = b"070701" + b"".join(b"%08X" % v for v in (
+        ino, mode, 0, 0, 1, 0, len(data), 0, 0, rmaj, rmin, len(nm), 0))
+    return out + nm + b"\0" * (-(110 + len(nm)) % 4) + data + b"\0" * (-len(data) % 4)
+
+
+def rootfs_entries(root):
+    """Walk a staged root filesystem: (name, mode, data) for dirs, files and symlinks."""
+    root = os.path.abspath(root)
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        rel = os.path.relpath(dirpath, root)
+        for name in dirnames + sorted(filenames):
+            full = os.path.join(dirpath, name)
+            arc = name if rel == "." else os.path.join(rel, name)
+            st = os.lstat(full)
+            if os.path.islink(full):
+                yield arc, 0o120777, os.readlink(full).encode()
+            elif os.path.isdir(full):
+                yield arc, 0o040000 | (st.st_mode & 0o7777), b""
+            elif os.path.isfile(full):
+                with open(full, "rb") as f:
+                    yield arc, 0o100000 | (st.st_mode & 0o7777), f.read()
+
+
 def cmd_cpio(a):
-    """Pack /init plus the bare directory skeleton into a gzip'd newc cpio."""
+    """Pack /init, the bare directory skeleton and (optionally) a staged rootfs into a gzip'd newc cpio."""
     with open(a.init, "rb") as f:
         init = f.read()
     ents = [  # name, mode, rdev major, rdev minor, data
         ("dev", 0o040755, 0, 0, b""),
         ("proc", 0o040755, 0, 0, b""),
         ("sys", 0o040755, 0, 0, b""),
+        ("tmp", 0o041777, 0, 0, b""),                  # tmpfs is mounted over it
+        ("share", 0o040755, 0, 0, b""),                # the SHARE partition is mounted here
         ("dev/console", 0o020600, 5, 1, b""),   # kernel opens this before init runs
-        ("init", 0o100755, 0, 0, init),
     ]
+    seen = {e[0] for e in ents}
+    if a.rootfs:
+        for name, mode, data in rootfs_entries(a.rootfs):
+            if name in seen or name == "init":
+                continue
+            seen.add(name)
+            ents.append((name, mode, 0, 0, data))
+    ents.append(("init", 0o100755, 0, 0, init))
     out = bytearray()
     for ino, (name, mode, rmaj, rmin, data) in enumerate(ents, 1):
-        nm = name.encode() + b"\0"
-        out += b"070701" + b"".join(b"%08X" % v for v in (
-            ino, mode, 0, 0, 1, 0, len(data), 0, 0, rmaj, rmin, len(nm), 0))
-        out += nm + b"\0" * (-(110 + len(nm)) % 4)
-        out += data + b"\0" * (-len(data) % 4)
-    nm = b"TRAILER!!!\0"
-    out += b"070701" + b"".join(b"%08X" % v for v in (0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, len(nm), 0))
-    out += nm + b"\0" * (-(110 + len(nm)) % 4)
+        out += newc(ino, name, mode, rmaj, rmin, data)
+    out += newc(0, "TRAILER!!!", 0, 0, 0, b"")
     with open(a.output, "wb") as f:
         f.write(gzip.compress(bytes(out), 9, mtime=0))
-    print(f"ramdisk written: {a.output} ({os.path.getsize(a.output)} bytes)")
+    print(f"ramdisk written: {a.output} ({os.path.getsize(a.output)} bytes, {len(ents)} entries)")
 
 
 def main():
@@ -359,9 +431,12 @@ def main():
     m.add_argument("--knulli-dir", required=True)
     m.add_argument("--boot", required=True)
     m.add_argument("--output", required=True)
+    m.add_argument("--share-mib", type=int, default=0,
+                   help="format the SHARE partition as FAT32, this many MiB (0 = leave it alone)")
     m.set_defaults(fn=cmd_assemble)
     c = sub.add_parser("cpio")
     c.add_argument("--init", required=True)
+    c.add_argument("--rootfs", help="staged root filesystem to include (libraries, RetroArch, cores)")
     c.add_argument("--output", required=True)
     c.set_defaults(fn=cmd_cpio)
     a = ap.parse_args()

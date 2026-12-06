@@ -12,9 +12,16 @@ int frontend_init(struct fbi *screen, int rot);
  * Frames are composed off-screen and copied over in one go, so there is no flicker. */
 void frontend_frame(unsigned ms);
 
-/* Feed one navigation event (from input.h) to the frontend. Games and Settings open their
- * (empty) menu here, IN_BACK closes it again. Returns the index of a launcher button that needs
- * the caller to act (Restart = 2, Power Off = 3), or -1 if there is nothing for the caller. */
+/* What frontend_input() asks the caller to do (besides -1 = nothing). */
+#define ACT_RESTART 2
+#define ACT_POWEROFF 3
+#define ACT_LAUNCH 4                       /* start the game from frontend_launch_target() */
+
+/* Feed one navigation event (from input.h) to the frontend. Games and Settings open their menu
+ * here, IN_BACK closes it again. Returns an ACT_* value when the caller has to act, else -1. */
 int frontend_input(int ev);
+
+/* The game chosen by the last ACT_LAUNCH: system and ROM index, as games_argv() wants them. */
+void frontend_launch_target(int *system, int *rom);
 
 #endif

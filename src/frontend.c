@@ -14,11 +14,13 @@
  * into a back buffer, draw flames and embers on top, copy the result to the screen. */
 #include "frontend.h"
 
+#include "games.h"
 #include "input.h"
 #include "launcher.h"
 #include "menu.h"
 
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -49,6 +51,9 @@ static unsigned LAST_MS;
 static int STARTED;
 static int SEL;                         /* selected launcher button */
 static int MENU = -1;                   /* open menu (MENU_GAMES / MENU_SETTINGS), -1 = launcher */
+static int LEVEL;                       /* Games menu: 0 = list of systems, 1 = ROMs of system SYS */
+static int SYS, SYS_SEL, ROM_SEL, ROM_TOP;
+static int LAUNCH_SYS, LAUNCH_ROM;
 static unsigned PRESS_MS;               /* time of the last activation, 0 = never */
 static unsigned NOW_MS;
 
@@ -343,20 +348,96 @@ int frontend_init(struct fbi *screen, int rot)
     return 0;
 }
 
+static void list_move(int *sel, int *top, int n, int delta, int rows)
+{
+    if (n <= 0) return;
+    int v = *sel + delta;
+    if (v < 0) v = delta < -1 ? 0 : n - 1;                            /* a single step wraps, a page stops */
+    else if (v >= n) v = delta > 1 ? n - 1 : 0;
+    *sel = v;
+    if (*sel < *top) *top = *sel;
+    if (*sel >= *top + rows) *top = *sel - rows + 1;
+    if (*top < 0) *top = 0;
+}
+
+static int games_input(int ev)
+{
+    int rows = menu_list_rows();
+    if (LEVEL == 0) {
+        if (ev == IN_BACK) MENU = -1;
+        else if (ev == IN_UP || ev == IN_DOWN) {
+            int top = 0;
+            list_move(&SYS_SEL, &top, games_system_count(), ev == IN_UP ? -1 : 1, rows);
+        } else if (ev == IN_ACCEPT && !games_problem()) {
+            SYS = SYS_SEL;
+            ROM_SEL = ROM_TOP = 0;
+            LEVEL = 1;
+        }
+        return -1;
+    }
+    int n = games_count(SYS);
+    if (ev == IN_BACK) LEVEL = 0;
+    else if (ev == IN_UP) list_move(&ROM_SEL, &ROM_TOP, n, -1, rows);
+    else if (ev == IN_DOWN) list_move(&ROM_SEL, &ROM_TOP, n, 1, rows);
+    else if (ev == IN_PREV) list_move(&ROM_SEL, &ROM_TOP, n, -rows, rows);    /* left / L: page up */
+    else if (ev == IN_NEXT) list_move(&ROM_SEL, &ROM_TOP, n, rows, rows);     /* right / R: page down */
+    else if (ev == IN_ACCEPT && n > 0) {
+        LAUNCH_SYS = SYS;
+        LAUNCH_ROM = ROM_SEL;
+        return ACT_LAUNCH;
+    }
+    return -1;
+}
+
 int frontend_input(int ev)
 {
-    if (MENU >= 0) {                                                  /* inside an (empty) menu */
+    if (MENU == MENU_GAMES) return games_input(ev);
+    if (MENU >= 0) {                                                  /* Settings: still empty */
         if (ev == IN_BACK) MENU = -1;
         return -1;
     }
     if (ev == IN_ACCEPT && (SEL == 0 || SEL == 1)) {                  /* Games / Settings */
         MENU = SEL == 0 ? MENU_GAMES : MENU_SETTINGS;
+        if (MENU == MENU_GAMES) {
+            games_refresh();                                          /* mounts SHARE, rescans the ROM folders */
+            LEVEL = 0;
+            SYS_SEL = 0;
+        }
         return -1;
     }
     if (ev == IN_PREV) SEL = (SEL + LAUNCHER_BUTTONS - 1) % LAUNCHER_BUTTONS;
     else if (ev == IN_NEXT) SEL = (SEL + 1) % LAUNCHER_BUTTONS;
     else if (ev == IN_ACCEPT) { PRESS_MS = NOW_MS ? NOW_MS : 1; return SEL; }
     return -1;
+}
+
+void frontend_launch_target(int *system, int *rom)
+{
+    *system = LAUNCH_SYS;
+    *rom = LAUNCH_ROM;
+}
+
+static const char *system_row(int i)
+{
+    static char buf[96];
+    snprintf(buf, sizeof buf, "%s (%d)", games_system_name(i), games_count(i));
+    return buf;
+}
+
+static const char *rom_row(int i) { return games_title(SYS, i); }
+
+static void games_draw(void)
+{
+    const char *problem = games_problem();
+    if (LEVEL == 0) {
+        menu_draw_header("Games", "B Back");
+        if (problem) menu_draw_message(problem);
+        else menu_draw_list(games_system_count(), SYS_SEL, 0, system_row);
+    } else {
+        menu_draw_header(games_system_name(SYS), "A Play   B Back");
+        if (games_count(SYS) == 0) menu_draw_message("NO ROMS FOUND");
+        else menu_draw_list(games_count(SYS), ROM_SEL, ROM_TOP, rom_row);
+    }
 }
 
 void frontend_frame(unsigned ms)
@@ -373,8 +454,10 @@ void frontend_frame(unsigned ms)
     canvas_begin(&BACK, ROT);
     flame_draw();
     ember_draw(TK);
-    if (MENU >= 0) {
-        menu_draw_text(MENU);
+    if (MENU == MENU_GAMES) {
+        games_draw();
+    } else if (MENU >= 0) {
+        menu_draw_header("Settings", "B Back");
     } else {
         int flash = PRESS_MS && ms - PRESS_MS < 260 ? 256 - (int)(ms - PRESS_MS) * 256 / 260 : 0;
         launcher_draw_selection(SEL, ms, flash);

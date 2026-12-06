@@ -41,7 +41,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 60
     env:
       DEVICE: ${{ inputs.device || 'trimui-smart-pro' }}
       KNULLI_TAG: ${{ inputs.knulli_tag || '20260511' }}
@@ -52,7 +52,15 @@ jobs:
       - name: Install aarch64 cross compiler
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+            binutils-aarch64-linux-gnu make patch pkg-config bzip2 autotools-dev dosfstools mtools
+
+      - name: Cache package sources
+        uses: actions/cache@v4
+        with:
+          path: work/sources
+          key: pkg-sources-${{ hashFiles('packages/**') }}
+          restore-keys: pkg-sources-
 
       - name: Build
         run: bash ./build.sh

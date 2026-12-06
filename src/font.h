@@ -1,4 +1,4 @@
-/* font: chunky 5x7 pixel font, A-Z and space (lower case is drawn as upper case). */
+/* font: chunky 5x7 pixel font, A-Z, 0-9 and . , - ' ! ? : ( ) & + / _ (lower case is drawn as upper case; anything else is blank). */
 #ifndef FONT_H
 #define FONT_H
 

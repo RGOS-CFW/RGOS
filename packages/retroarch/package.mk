@@ -1,0 +1,34 @@
+# RetroArch: the libretro frontend that runs the cores. Built small: no X11 / Wayland / GL / udev /
+# network. Video goes out through SDL 1.2's framebuffer driver ("sdl_dingux"), audio through ALSA.
+PKG_NAME="retroarch"
+PKG_VERSION="1.19.1"
+PKG_SHA256=""
+PKG_LICENSE="GPL-3.0-or-later"
+PKG_SITE="https://www.retroarch.com"
+PKG_URL="https://github.com/libretro/RetroArch/archive/refs/tags/v${PKG_VERSION}.tar.gz"
+PKG_DEPENDS_TARGET="alsa-lib sdl12"
+PKG_TOOLCHAIN="manual"
+
+# RetroArch's ./configure is its own script and rejects options it does not know. The option list
+# differs between versions, so every option is only passed if this version's --help mentions it.
+configure_target() {
+    local opts=("--prefix=/usr") o
+    for o in x11 wayland udev opengl opengles opengles3 egl kms vulkan sdl2 pulse oss jack roar \
+             v4l2 qt ffmpeg networking discord cheevos materialui ozone xmb freetype dbus systemd \
+             python mpv; do
+        pkg_has_option "--disable-$o" && opts+=("--disable-$o")
+    done
+    for o in alsa sdl sdl_dingux rgui threads; do
+        pkg_has_option "--enable-$o" && opts+=("--enable-$o")
+    done
+    echo "configure options: ${opts[*]}"
+    CROSS_COMPILE="$CROSS_COMPILE" PKG_CONF_PATH=pkg-config ./configure "${opts[@]}"
+}
+
+make_target() {
+    make -j"$JOBS" V=1
+}
+
+makeinstall_target() {
+    install -Dm755 retroarch "$INSTALL_DIR/usr/bin/retroarch"
+}
