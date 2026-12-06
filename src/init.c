@@ -24,6 +24,7 @@
 #include "frontend.h"
 #include "games.h"
 #include "input.h"
+#include "serialpad.h"
 
 #ifdef RGOS_SELFTEST
 /* host test: ./rgos_self [rot] [ms] [frames] [selected button] [1 = open it] [1 = open system] [extra args = rows down] > out.ppm
@@ -125,6 +126,7 @@ int main(void)
     mount("sysfs", "/sys", "sysfs", 0, NULL);
     mount("tmpfs", "/tmp", "tmpfs", 0, "size=16m");
     wdt_feed();
+    serialpad_start();                                    /* TrimUI Smart Pro: pad arrives over serial */
 
     int fd = -1;
     for (int i = 0; i < 100 && fd < 0; i++) {             /* wait up to ~20 s for the display */
