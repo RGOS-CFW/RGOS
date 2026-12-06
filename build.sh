@@ -129,7 +129,7 @@ stage_rootfs() {
 
     local f
     while IFS= read -r -d '' f; do                            # strip every ELF file
-        if is_elf "$f"; then "${CROSS_COMPILE}strip" --strip-unneeded "$f" 2>/dev/null || true; fi
+        if is_elf "$f"; then "${CROSS_COMPILE}strip" --strip-unneeded -R .comment -R .note -R .note.gnu.build-id "$f" 2>/dev/null || true; fi
     done < <(find "$ROOTFS" -type f -print0)
 
     # Every shared library an ELF file needs must be in the rootfs, or it fails at runtime.
@@ -146,6 +146,8 @@ stage_rootfs() {
         die "libraries missing from the rootfs (see above; SKIP_NEEDED_CHECK=1 to ignore)"
     fi
     du -sh "$ROOTFS" | sed 's/^/rootfs size: /'
+    echo "largest files in the rootfs (the ramdisk must stay under ~3.8 MB gzipped):"
+    find "$ROOTFS" -type f -size +100k -exec ls -l {} + | awk '{print "  " $5 "\t" $9}' | sort -rn | head -15
 }
 
 build_ramdisk() {

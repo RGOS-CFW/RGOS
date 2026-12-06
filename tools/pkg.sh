@@ -169,9 +169,10 @@ pkg_run() {   # name folder
 
         export CC="${CROSS_COMPILE}gcc" CXX="${CROSS_COMPILE}g++" AR="${CROSS_COMPILE}ar"
         export RANLIB="${CROSS_COMPILE}ranlib" STRIP="${CROSS_COMPILE}strip"
-        export CFLAGS="${TARGET_CFLAGS:--O2 -pipe} -I$SYSROOT/usr/include"
+        # -Os + section GC: the whole rootfs has to fit in the ~3.8 MB the boot partition leaves for the ramdisk
+        export CFLAGS="${TARGET_CFLAGS:--Os -pipe -ffunction-sections -fdata-sections} -I$SYSROOT/usr/include"
         export CXXFLAGS="$CFLAGS"
-        export LDFLAGS="-L$SYSROOT/usr/lib -Wl,-rpath-link,$SYSROOT/usr/lib"
+        export LDFLAGS="-L$SYSROOT/usr/lib -Wl,-rpath-link,$SYSROOT/usr/lib -Wl,--gc-sections"
         export PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/share/pkgconfig"
         export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
         unset PKG_CONFIG_PATH

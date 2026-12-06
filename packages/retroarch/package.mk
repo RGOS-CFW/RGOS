@@ -18,6 +18,12 @@ configure_target() {
              python mpv; do
         pkg_has_option "--disable-$o" && opts+=("--disable-$o")
     done
+    # Features a bare NES player never uses: each one is code the ramdisk has to carry. Only passed
+    # if this version knows the option (default-off options show up as --enable-* in --help).
+    for o in 7zip chd cdrom flac builtinflac ibxm imageviewer audiomixer microphone accessibility \
+             langextra translate; do
+        if pkg_has_option "--disable-$o" || pkg_has_option "--enable-$o"; then opts+=("--disable-$o"); fi
+    done
     for o in alsa sdl rgui threads; do
         pkg_has_option "--enable-$o" && opts+=("--enable-$o")
     done
