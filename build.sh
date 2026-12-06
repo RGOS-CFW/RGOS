@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # build.sh - orchestrates the build of a minimal bootable SD card image for Allwinner handhelds
-# (default: TrimUI Smart Pro, A133) that shows "RG OS" on the screen and stays there.
+# (default: TrimUI Smart Pro, A133) that boots straight into the RG OS frontend and stays there.
 #
 # What is taken from Knulli (official release image, binary blobs):
 #   * boot0 + boot_package (U-Boot + device tree)   -> everything before partition 1
@@ -10,8 +10,11 @@
 #   * env.img   (U-Boot environment)
 #
 # What is ours:
-#   * src/init.c: a single static /init (C, ~800 KB) that draws "RG OS" on /dev/fb0 and feeds
-#     the SoC watchdog forever, packed as a gzip cpio and used as the boot.img ramdisk
+#   * src/: a single static /init (C) made of three parts, packed as a gzip cpio and used
+#     as the boot.img ramdisk:
+#       init.c      PID 1: mounts, finds /dev/fb0, feeds the SoC watchdog forever
+#       canvas.c    framebuffer drawing layer (pixel formats, panel rotation)
+#       frontend.c  the frontend: currently just a hell-themed background (flames + embers)
 #   * a rewritten kernel command line (panic=0, rdinit=/init)
 #   * tools/knulli_tool.py: image fetching, boot.img repacking, cpio packing
 #     and final assembly
@@ -75,7 +78,7 @@ check_deps() {
 build_ramdisk() {
     log "Compiling /init and packing the ramdisk"
     mkdir -p "$WORK"
-    "${CROSS_COMPILE}gcc" -static -Os -Wall -o "$WORK/init" "$SRC/init.c"
+    "${CROSS_COMPILE}gcc" -static -Os -Wall -o "$WORK/init" "$SRC"/*.c
     "${CROSS_COMPILE}strip" "$WORK/init" 2>/dev/null || true
     python3 -I "$TOOLS/knulli_tool.py" cpio --init "$WORK/init" --output "$RD_FILE"
 }
