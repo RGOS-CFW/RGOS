@@ -221,13 +221,13 @@ static void flame_tick(void)
 
     for (int y = 0; y < GH; y++) {                                    /* wind: coherent in space and time */
         int w = vnoise(y * 5 + TK * 2, 36, 0xA1) - 128;
-        WIND[y] = w > 36 ? 1 : w < -36 ? -1 : 0;
+        WIND[y] = (y & 1) ? 0 : w > 52 ? 1 : w < -52 ? -1 : 0;
     }
 
     for (int x = 0; x < GW; x++) {                                    /* fuel: smooth, uneven, flickering */
-        int s1 = vnoise2(x, t, GW / 12 + 1, 600, 3);
-        int s2 = vnoise2(x, t, GW / 40 + 1, 200, 5);
-        int src = 120 + (s1 * 2 + s2 * 2) / 4 * 135 / 255;
+        int s1 = vnoise2(x, t, GW / 34 + 1, 520, 3);
+        int s2 = vnoise2(x, t, GW / 90 + 1, 190, 5);
+        int src = 100 + (s1 * 3 + s2) / 4 * 155 / 255;
         H[GH - 1][x] = (unsigned char)src;
     }
 
@@ -239,11 +239,11 @@ static void flame_tick(void)
         for (int x = 0; x < GW; x++) {
             uint32_t r = rnd();
             int xs = x + wy;
-            if (!(r & 7)) xs += (r & 8) ? 1 : -1;                   /* small random jitter */
+            if (!(r & 15)) xs += (r & 16) ? 1 : -1;                   /* small random jitter */
             xs = xs < 0 ? xs + GW : xs >= GW ? xs - GW : xs;          /* the grid wraps sideways: no edge artefacts */
             int xl = xs > 0 ? xs - 1 : GW - 1, xr = xs < GW - 1 ? xs + 1 : 0;
-            int v = (below[xl] + 6 * below[xs] + below[xr]) >> 3;
-            int c = 1 + ((nz[x] * nz[x]) >> 12) + fade;               /* turbulent cooling, contrasty */
+            int v = (below[xl] + 14 * below[xs] + below[xr]) >> 4;
+            int c = 1 + ((nz[x] * nz[x]) >> 13) + fade;               /* turbulent cooling, contrasty */
             H[y][x] = (unsigned char)(v > c ? v - c : 0);
         }
     }
@@ -319,8 +319,8 @@ int frontend_init(struct fbi *screen, int rot)
     for (int x = 0; x < LW && x < MAXW; x++) { GXI[x] = x / CELL; GXF[x] = x % CELL * 256 / CELL; }
     for (int y = 0; y < NH; y++)
         for (int x = 0; x < GW; x++)
-            NZ[y][x] = (unsigned char)((ntile(x, y, GW / 16 + 1, 32, NH / 32, 0x11) * 2 +
-                                        ntile(x, y, GW / 48 + 1, 16, NH / 16, 0x22)) / 3);
+            NZ[y][x] = (unsigned char)((ntile(x, y, GW / 42 + 1, 64, NH / 64, 0x11) * 2 +
+                                        ntile(x, y, GW / 110 + 1, 32, NH / 32, 0x22)) / 3);
     NEMB_TARGET = LW / 8 < MAXEMB ? LW / 8 : MAXEMB;
     for (int i = 0; i < 160; i++) flame_tick();                       /* warm up: start with a fire already burning */
     return 0;
