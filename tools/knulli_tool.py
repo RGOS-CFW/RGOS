@@ -215,7 +215,7 @@ def build_bootimg(info, ramdisk, cmdline):
 def cmd_fetch(a):
     os.makedirs(a.outdir, exist_ok=True)
     max_bytes = int(a.max_gib * (1 << 30))
-    req = urllib.request.Request(a.url, headers={"User-Agent": "hellos-build"})
+    req = urllib.request.Request(a.url, headers={"User-Agent": "rgos-build"})
     with urllib.request.urlopen(req, timeout=60) as resp:
         s = Stream(resp)
         head = s.read(MIB)

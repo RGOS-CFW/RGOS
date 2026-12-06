@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # build.sh - orchestrates the build of a minimal bootable SD card image for Allwinner handhelds
-# (default: TrimUI Smart Pro, A133) that shows "GOOG" on the screen and stays there.
+# (default: TrimUI Smart Pro, A133) that shows "RG OS" on the screen and stays there.
 #
 # What is taken from Knulli (official release image, binary blobs):
 #   * boot0 + boot_package (U-Boot + device tree)   -> everything before partition 1
@@ -10,7 +10,7 @@
 #   * env.img   (U-Boot environment)
 #
 # What is ours:
-#   * src/init.c: a single static /init (C, ~800 KB) that draws GOOG on /dev/fb0 and feeds
+#   * src/init.c: a single static /init (C, ~800 KB) that draws "RG OS" on /dev/fb0 and feeds
 #     the SoC watchdog forever, packed as a gzip cpio and used as the boot.img ramdisk
 #   * a rewritten kernel command line (panic=0, rdinit=/init)
 #   * tools/knulli_tool.py: image fetching, boot.img repacking, cpio packing
@@ -107,7 +107,7 @@ assemble_image() {
         --ramdisk "$RD_FILE" \
         --cmdline "$CMDLINE" --merge-cmdline "$CMDLINE_MERGE" \
         --output "$OUT/boot.img"
-    local img="$OUT/goog-${DEVICE}.img"
+    local img="$OUT/rgos-${DEVICE}.img"
     python3 -I "$TOOLS/knulli_tool.py" assemble \
         --knulli-dir "$KNULLI_DIR" --boot "$OUT/boot.img" --output "$img"
     gzip -f -6 "$img"
@@ -115,7 +115,7 @@ assemble_image() {
     log "Done. Artifacts in $OUT:"
     ls -lh "$OUT"
     echo
-    echo "Flash with: gzip -dc $OUT/goog-${DEVICE}.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress"
+    echo "Flash with: gzip -dc $OUT/rgos-${DEVICE}.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress"
 }
 
 main() {

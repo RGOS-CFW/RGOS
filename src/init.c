@@ -1,4 +1,4 @@
-/* init: draws GOOG on the framebuffer and stays there forever.
+/* init: draws "RG OS" on the framebuffer and stays there forever.
  * Also feeds the SoC watchdog (the vendor bootloader arms it; if nobody feeds
  * it the board resets ~16 s later). Never exits: if PID 1 dies the kernel panics. */
 #include <fcntl.h>
@@ -16,9 +16,13 @@
 #include <unistd.h>
 
 /* 5x7 glyphs */
+static const char *const R_[7] = {"####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"};
 static const char *const G_[7] = {".###.", "#...#", "#....", "#.###", "#...#", "#...#", ".###."};
 static const char *const O_[7] = {".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."};
-static const char *const *const TEXT[4] = {G_, O_, O_, G_};   /* G O O G */
+static const char *const S_[7] = {".####", "#....", "#....", ".###.", "....#", "....#", "####."};
+static const char *const SP[7] = {".....", ".....", ".....", ".....", ".....", ".....", "....."};
+#define NCH 5
+static const char *const *const TEXT[NCH] = {R_, G_, SP, O_, S_};   /* R G _ O S */
 
 struct fbi {
     unsigned char *p;
@@ -70,12 +74,12 @@ static void render(struct fbi *f, int rot)
 
     int lw = (rot == 90 || rot == 270) ? f->h : f->w;
     int lh = (rot == 90 || rot == 270) ? f->w : f->h;
-    int cols = 4 * 5 + 3, rows = 7;                       /* 4 glyphs, 1 column gap */
+    int cols = NCH * 5 + (NCH - 1), rows = 7;             /* NCH glyphs, 1 column gap */
     int s = lw * 6 / 10 / cols;
     if (lh * 6 / 10 / rows < s) s = lh * 6 / 10 / rows;
     if (s < 1) s = 1;
     int ox = (lw - cols * s) / 2, oy = (lh - rows * s) / 2;
-    for (int c = 0; c < 4; c++)
+    for (int c = 0; c < NCH; c++)
         for (int r = 0; r < rows; r++)
             for (int k = 0; k < 5; k++)
                 if (TEXT[c][r][k] == '#')
@@ -84,8 +88,8 @@ static void render(struct fbi *f, int rot)
                             lput(ox + (c * 6 + k) * s + dx, oy + r * s + dy, white);
 }
 
-#ifdef GOOG_SELFTEST
-/* host test: ./goog_self [rot] > out.ppm */
+#ifdef RGOS_SELFTEST
+/* host test: ./rgos_self [rot] > out.ppm */
 int main(int argc, char **argv)
 {
     int rot = argc > 1 ? atoi(argv[1]) : 0;

@@ -1,4 +1,4 @@
-name: Build GOOG image
+name: Build RG OS image
 
 on:
   workflow_dispatch:
@@ -60,7 +60,7 @@ jobs:
       - name: Upload image
         uses: actions/upload-artifact@v4
         with:
-          name: goog-${{ env.DEVICE }}
+          name: rgos-${{ env.DEVICE }}
           path: out/
           if-no-files-found: error
           retention-days: 14
