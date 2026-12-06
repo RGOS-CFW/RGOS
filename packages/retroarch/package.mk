@@ -1,5 +1,5 @@
 # RetroArch: the libretro frontend that runs the cores. Built small: no X11 / Wayland / GL / udev /
-# network. Video goes out through SDL 1.2's framebuffer driver ("sdl_dingux"), audio through ALSA.
+# network. Video goes out through SDL 1.2's framebuffer driver (RetroArch's plain "sdl" video driver), audio through ALSA.
 PKG_NAME="retroarch"
 PKG_VERSION="1.19.1"
 PKG_SHA256=""
@@ -18,7 +18,7 @@ configure_target() {
              python mpv; do
         pkg_has_option "--disable-$o" && opts+=("--disable-$o")
     done
-    for o in alsa sdl sdl_dingux rgui threads; do
+    for o in alsa sdl rgui threads; do
         pkg_has_option "--enable-$o" && opts+=("--enable-$o")
     done
     echo "configure options: ${opts[*]}"

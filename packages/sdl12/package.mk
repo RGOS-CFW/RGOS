@@ -1,4 +1,4 @@
-# SDL 1.2 with the framebuffer (fbcon) video driver: what RetroArch's "sdl_dingux" video
+# SDL 1.2 with the framebuffer (fbcon) video driver: what RetroArch's "sdl" video
 # driver draws through on a plain /dev/fb0 (no GPU, no X, no DRM needed).
 PKG_NAME="sdl12"
 PKG_VERSION="1.2.15"
