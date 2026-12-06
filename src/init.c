@@ -13,25 +13,29 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/reboot.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "canvas.h"
 #include "frontend.h"
+#include "input.h"
 
 #ifdef RGOS_SELFTEST
-/* host test: ./rgos_self [rot] [ms] [frames] > out.ppm
+/* host test: ./rgos_self [rot] [ms] [frames] [selected button] > out.ppm
  * renders `frames` frames (default 1) 33 ms apart, ending at time `ms`, and dumps the last */
 int main(int argc, char **argv)
 {
     int rot = argc > 1 ? atoi(argv[1]) : 0;
     unsigned ms = argc > 2 ? (unsigned)atoi(argv[2]) : 0;
     int frames = argc > 3 ? atoi(argv[3]) : 1;
+    int sel = argc > 4 ? atoi(argv[4]) : 0;
     struct fbi f = {0, 1280, 720, 32, 1280 * 4, 16, 8, 8, 8, 0, 8};
     if (rot == 90 || rot == 270) { f.w = 720; f.h = 1280; f.stride = 720 * 4; }
     f.p = calloc(f.h, f.stride);
     if (frontend_init(&f, rot)) return 1;
+    for (int i = 0; i < sel; i++) frontend_input(IN_NEXT);
     for (int i = 0; i < frames; i++) frontend_frame(ms + (unsigned)(i * 33));
     printf("P6\n%d %d\n255\n", f.w, f.h);
     for (int y = 0; y < f.h; y++)
@@ -103,11 +107,20 @@ int main(void)
     int rot = v.yres > v.xres ? 90 : 0;                   /* portrait panel held in landscape */
 
     if (frontend_init(&f, rot)) hold();
+    input_init();
     ioctl(fd, FBIOBLANK, FB_BLANK_UNBLANK);
 
     unsigned last_feed = 0;
     for (;;) {                                            /* ~30 fps; every frame repaints the whole screen */
         unsigned t0 = now_ms();
+        input_update(t0);
+        for (int ev; (ev = input_next()) != IN_NONE;) {
+            int act = frontend_input(ev);
+            if (act == 2 || act == 3) {                   /* Restart / Power Off */
+                sync();
+                reboot(act == 2 ? RB_AUTOBOOT : RB_POWER_OFF);
+            }                                             /* Games / Settings: nothing to launch yet */
+        }
         frontend_frame(t0);
         ioctl(fd, FBIOPAN_DISPLAY, &v);
         if (t0 - last_feed >= 1000) { wdt_feed(); last_feed = t0; }

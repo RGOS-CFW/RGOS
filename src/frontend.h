@@ -12,4 +12,8 @@ int frontend_init(struct fbi *screen, int rot);
  * Frames are composed off-screen and copied over in one go, so there is no flicker. */
 void frontend_frame(unsigned ms);
 
+/* Feed one navigation event (IN_PREV / IN_NEXT / IN_ACCEPT from input.h) to the launcher.
+ * Returns the index of the button that was just activated, or -1 if nothing was. */
+int frontend_input(int ev);
+
 #endif

@@ -14,6 +14,7 @@
  * into a back buffer, draw flames and embers on top, copy the result to the screen. */
 #include "frontend.h"
 
+#include "input.h"
 #include "launcher.h"
 
 #include <stdint.h>
@@ -45,6 +46,9 @@ static int WIND[MAXGH];                 /* sideways drift of each row this tick:
 static int TK;                          /* simulation tick counter */
 static unsigned LAST_MS;
 static int STARTED;
+static int SEL;                         /* selected launcher button */
+static unsigned PRESS_MS;               /* time of the last activation, 0 = never */
+static unsigned NOW_MS;
 
 static uint32_t RNG = 2463534242u;
 static uint32_t rnd(void)
@@ -330,8 +334,17 @@ int frontend_init(struct fbi *screen, int rot)
     return 0;
 }
 
+int frontend_input(int ev)
+{
+    if (ev == IN_PREV) SEL = (SEL + LAUNCHER_BUTTONS - 1) % LAUNCHER_BUTTONS;
+    else if (ev == IN_NEXT) SEL = (SEL + 1) % LAUNCHER_BUTTONS;
+    else if (ev == IN_ACCEPT) { PRESS_MS = NOW_MS ? NOW_MS : 1; return SEL; }
+    return -1;
+}
+
 void frontend_frame(unsigned ms)
 {
+    NOW_MS = ms;
     if (!STARTED) { LAST_MS = ms; STARTED = 1; }
     for (int n = 0; ms - LAST_MS >= TICK_MS && n < 4; n++) {          /* fixed-step simulation, catches up if late */
         flame_tick();
@@ -343,5 +356,7 @@ void frontend_frame(unsigned ms)
     canvas_begin(&BACK, ROT);
     flame_draw();
     ember_draw(TK);
+    int flash = PRESS_MS && ms - PRESS_MS < 260 ? 256 - (int)(ms - PRESS_MS) * 256 / 260 : 0;
+    launcher_draw_selection(SEL, ms, flash);
     memcpy(SCREEN->p, BACK_BUF, SIZE);
 }

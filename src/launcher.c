@@ -3,6 +3,8 @@
  * edges, no libm, no assets), the labels use the 5x7 pixel font. */
 #include "launcher.h"
 
+#include <stdlib.h>
+
 #include "canvas.h"
 #include "font.h"
 
@@ -168,5 +170,87 @@ void launcher_draw(void)
         int x, y, w, h;
         launcher_button_rect(i, &x, &y, &w, &h);
         paint_button(i, x, y, w);
+    }
+}
+
+/* ---- selection highlight ----------------------------------------------- */
+
+/* The highlight is a per-pixel strength mask (0..255) around a button: a bright rim, a faint
+ * inner glow and a soft outer glow. It depends only on the button size, so it is built once and
+ * then each frame only has to blend it in with the current pulse strength. */
+static unsigned char *MASK;
+static int MASK_S, MASK_E, MASK_N;
+
+static int isqrt(int v)
+{
+    int r = 0;
+    while ((r + 1) * (r + 1) <= v) r++;
+    return r;
+}
+
+static void build_mask(int s)
+{
+    free(MASK);
+    MASK = 0;
+    MASK_S = s;
+    MASK_E = s / 4 + 2;                                   /* how far the outer glow reaches */
+    MASK_N = s + 2 * MASK_E;
+    MASK = malloc((size_t)MASK_N * MASK_N);
+    if (!MASK) return;
+
+    int edge = s * 24 / 100, bw = s / 60 + 2;
+    int rim = bw * 2;                                     /* the highlight rim is twice the border */
+    int inner = s / 9;                                    /* depth of the inner glow */
+    int half = s * 4 / 2;                                 /* all distances in 1/4 pixel */
+    int r4 = edge * 4;
+    for (int y = 0; y < MASK_N; y++) {
+        for (int x = 0; x < MASK_N; x++) {
+            int dx = iabs((x - MASK_E) * 4 + 2 - half) - (half - r4);
+            int dy = iabs((y - MASK_E) * 4 + 2 - half) - (half - r4);
+            int ox = dx > 0 ? dx : 0, oy = dy > 0 ? dy : 0;
+            int d = isqrt(ox * ox + oy * oy) + (dx > dy ? (dx < 0 ? dx : 0) : (dy < 0 ? dy : 0)) - r4;
+            int m;                                        /* d: signed distance to the edge, 1/4 px, <0 inside */
+            if (d > 0) {
+                int e4 = MASK_E * 4;
+                int k = d >= e4 ? 0 : 256 - d * 256 / e4;     /* outer glow, quadratic falloff */
+                m = 150 * (k * k >> 8) / 256;
+            } else if (d > -rim * 4) {
+                m = 255;                                  /* rim */
+                if (d > -4) m = 255 + d * 64;             /* 1px soft outer edge */
+                if (m < 150) m = 150;
+            } else {
+                int dep = -d - rim * 4;                   /* inner glow, linear falloff */
+                m = dep >= inner * 4 ? 0 : 90 * (inner * 4 - dep) / (inner * 4);
+            }
+            MASK[(size_t)y * MASK_N + x] = (unsigned char)m;
+        }
+    }
+}
+
+void launcher_draw_selection(int sel, unsigned ms, int pressed)
+{
+    int x, y, w, h;
+    if (sel < 0 || sel >= LAUNCHER_BUTTONS) return;
+    launcher_button_rect(sel, &x, &y, &w, &h);
+    if (!MASK || MASK_S != w) build_mask(w);
+    if (!MASK) return;
+
+    int ph = (int)(ms % 1400);                            /* triangle wave 0..256..0 */
+    int tri = (ph < 700 ? ph : 1400 - ph) * 256 / 700;
+    int pulse = 150 + tri * 106 / 256;                    /* 150..256 */
+    if (pressed > 0) pulse = 256;
+
+    int ox = x - MASK_E, oy = y - MASK_E;
+    for (int j = 0; j < MASK_N; j++) {
+        const unsigned char *row = MASK + (size_t)j * MASK_N;
+        for (int i = 0; i < MASK_N; i++) {
+            int m = row[i];
+            if (!m) continue;
+            int a = m * pulse >> 8;
+            if (pressed > 0 && m < 255) a += m * pressed / 512;       /* flash: everything lights up */
+            if (a > 256) a = 256;
+            int r = 235 + 20 * m / 255, g = 70 + 160 * m / 255, b = 15 + 150 * m / 255;   /* ember -> hot white */
+            canvas_blend(ox + i, oy + j, r, g, b, a);
+        }
     }
 }
