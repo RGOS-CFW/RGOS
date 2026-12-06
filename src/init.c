@@ -14,20 +14,25 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "canvas.h"
 #include "frontend.h"
 
 #ifdef RGOS_SELFTEST
-/* host test: ./rgos_self [rot] > out.ppm */
+/* host test: ./rgos_self [rot] [ms] [frames] > out.ppm
+ * renders `frames` frames (default 1) 33 ms apart, ending at time `ms`, and dumps the last */
 int main(int argc, char **argv)
 {
     int rot = argc > 1 ? atoi(argv[1]) : 0;
+    unsigned ms = argc > 2 ? (unsigned)atoi(argv[2]) : 0;
+    int frames = argc > 3 ? atoi(argv[3]) : 1;
     struct fbi f = {0, 1280, 720, 32, 1280 * 4, 16, 8, 8, 8, 0, 8};
     if (rot == 90 || rot == 270) { f.w = 720; f.h = 1280; f.stride = 720 * 4; }
     f.p = calloc(f.h, f.stride);
-    frontend_draw(&f, rot);
+    if (frontend_init(&f, rot)) return 1;
+    for (int i = 0; i < frames; i++) frontend_frame(ms + (unsigned)(i * 33));
     printf("P6\n%d %d\n255\n", f.w, f.h);
     for (int y = 0; y < f.h; y++)
         for (int x = 0; x < f.w; x++) {
@@ -50,6 +55,13 @@ static void wdt_feed(void)
         ssize_t r = write(wdt_fd, "w", 1);
         (void)r;
     }
+}
+
+static unsigned now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
 static void hold(void)
@@ -90,11 +102,17 @@ int main(void)
     }
     int rot = v.yres > v.xres ? 90 : 0;                   /* portrait panel held in landscape */
 
-    for (;;) {                                            /* redraw now and then in case anything scribbles */
-        frontend_draw(&f, rot);
-        ioctl(fd, FBIOBLANK, FB_BLANK_UNBLANK);
+    if (frontend_init(&f, rot)) hold();
+    ioctl(fd, FBIOBLANK, FB_BLANK_UNBLANK);
+
+    unsigned last_feed = 0;
+    for (;;) {                                            /* ~30 fps; every frame repaints the whole screen */
+        unsigned t0 = now_ms();
+        frontend_frame(t0);
         ioctl(fd, FBIOPAN_DISPLAY, &v);
-        for (int i = 0; i < 30; i++) { wdt_feed(); sleep(1); }
+        if (t0 - last_feed >= 1000) { wdt_feed(); last_feed = t0; }
+        unsigned spent = now_ms() - t0;
+        if (spent < 33) usleep((33 - spent) * 1000);
     }
 }
 #endif
