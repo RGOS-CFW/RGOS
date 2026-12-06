@@ -1,0 +1,66 @@
+name: Build GOOG image
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: Knulli device (selects which Knulli boot files are used)
+        type: choice
+        default: trimui-smart-pro
+        options:
+          - trimui-smart-pro
+          - trimui-brick
+          - powkiddy-v90s
+          - powkiddy-v20
+          - rg28xx
+          - rg34xx
+          - rg34xx-sp
+          - rg35xx-pro
+          - rg35xx-plus
+          - rg35xx-h
+          - rg35xx-sp
+          - rg40xx-h
+          - rg40xx-v
+          - rg-cubexx
+      knulli_tag:
+        description: Knulli release tag to take boot files from
+        type: string
+        default: "20260511"
+      knulli_codename:
+        description: Knulli release codename (part of the asset file name)
+        type: string
+        default: scarab
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DEVICE: ${{ inputs.device || 'trimui-smart-pro' }}
+      KNULLI_TAG: ${{ inputs.knulli_tag || '20260511' }}
+      KNULLI_CODENAME: ${{ inputs.knulli_codename || 'scarab' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install aarch64 cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+
+      - name: Build
+        run: bash ./build.sh
+
+      - name: Upload image
+        uses: actions/upload-artifact@v4
+        with:
+          name: goog-${{ env.DEVICE }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14

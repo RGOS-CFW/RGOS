@@ -15,8 +15,4 @@ RG OS is an open source Linux emulation distribution for retro handhelds built o
 By joining our [Discord Server](https://discord.gg/PmQeRvpGa), you can help grow our community as well as chat with us, get support and much more.
 
 # Credits & Thanks
-- Thanks to MuOS for being the entire inspiration behind this CFW.
-- Thanks to our testers for testing out the CFW, reporting bugs and giving feedback.
-- Credits to Noxwell for the ROCKNIX Kernel and Device Trees for the Anbernic RG ROTATE.
-- Credits to ROCKNIX for the Kernel and Device Trees for H700 devices.
-- Credits to AURKNIX for the Kernel and Device Trees for the Miniloong Pocket 1.
+- Credits to Knulli for the TrimUI Smart Pro Kernel.
