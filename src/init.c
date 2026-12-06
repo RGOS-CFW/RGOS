@@ -23,7 +23,7 @@
 #include "input.h"
 
 #ifdef RGOS_SELFTEST
-/* host test: ./rgos_self [rot] [ms] [frames] [selected button] > out.ppm
+/* host test: ./rgos_self [rot] [ms] [frames] [selected button] [1 = open it] > out.ppm
  * renders `frames` frames (default 1) 33 ms apart, ending at time `ms`, and dumps the last */
 int main(int argc, char **argv)
 {
@@ -31,11 +31,13 @@ int main(int argc, char **argv)
     unsigned ms = argc > 2 ? (unsigned)atoi(argv[2]) : 0;
     int frames = argc > 3 ? atoi(argv[3]) : 1;
     int sel = argc > 4 ? atoi(argv[4]) : 0;
+    int open = argc > 5 ? atoi(argv[5]) : 0;
     struct fbi f = {0, 1280, 720, 32, 1280 * 4, 16, 8, 8, 8, 0, 8};
     if (rot == 90 || rot == 270) { f.w = 720; f.h = 1280; f.stride = 720 * 4; }
     f.p = calloc(f.h, f.stride);
     if (frontend_init(&f, rot)) return 1;
     for (int i = 0; i < sel; i++) frontend_input(IN_NEXT);
+    if (open) frontend_input(IN_ACCEPT);
     for (int i = 0; i < frames; i++) frontend_frame(ms + (unsigned)(i * 33));
     printf("P6\n%d %d\n255\n", f.w, f.h);
     for (int y = 0; y < f.h; y++)

@@ -99,9 +99,13 @@ static void handle(struct dev *d, const struct input_event *ev)
         case BTN_TR: case BTN_TR2:
             if (ev->value == 1) push(IN_NEXT);
             break;
-        case BTN_SOUTH: case BTN_EAST: case BTN_START: case KEY_ENTER: case KEY_KPENTER:
-        case BTN_TRIGGER: case BTN_THUMB:
+        /* Button mapping. Linux names buttons by position (SOUTH = bottom, EAST = right); which
+         * one is labelled "A" depends on the device. If A/B feel swapped, swap them here. */
+        case BTN_SOUTH: case BTN_START: case KEY_ENTER: case KEY_KPENTER: case BTN_TRIGGER:
             if (ev->value == 1) push(IN_ACCEPT);
+            break;
+        case BTN_EAST: case BTN_SELECT: case KEY_ESC: case KEY_BACKSPACE: case BTN_THUMB:
+            if (ev->value == 1) push(IN_BACK);
             break;
         }
     } else if (ev->type == EV_ABS) {

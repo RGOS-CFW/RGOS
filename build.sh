@@ -17,6 +17,7 @@
 #       frontend.c  the frontend: animated hell-themed background (simulated flames + particle embers)
 #       launcher.c  the four menu buttons (Games, Settings, Restart, Power Off), drawn procedurally,
 #                   plus the pulsing selection highlight
+#       menu.c      the empty Games / Settings screens (panel + title)
 #       input.c     controller input via evdev (d-pad / stick / shoulders / A, B, Start)
 #       font.c      5x7 pixel font used for the button labels
 #   * a rewritten kernel command line (panic=0, rdinit=/init)

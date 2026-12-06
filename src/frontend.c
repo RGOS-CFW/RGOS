@@ -16,6 +16,7 @@
 
 #include "input.h"
 #include "launcher.h"
+#include "menu.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -30,7 +31,7 @@
 
 static struct fbi *SCREEN;
 static struct fbi BACK, SKYF;
-static unsigned char *SKY_BUF, *BACK_BUF;
+static unsigned char *SKY_BUF, *SUB_BUF, *BACK_BUF;   /* SUB: same sky with a menu panel, no buttons */
 static size_t SIZE;
 static int ROT, LW, LH;
 
@@ -47,6 +48,7 @@ static int TK;                          /* simulation tick counter */
 static unsigned LAST_MS;
 static int STARTED;
 static int SEL;                         /* selected launcher button */
+static int MENU = -1;                   /* open menu (MENU_GAMES / MENU_SETTINGS), -1 = launcher */
 static unsigned PRESS_MS;               /* time of the last activation, 0 = never */
 static unsigned NOW_MS;
 
@@ -290,8 +292,9 @@ int frontend_init(struct fbi *screen, int rot)
     ROT = rot;
     SIZE = (size_t)screen->h * screen->stride;
     SKY_BUF = calloc(1, SIZE);
+    SUB_BUF = calloc(1, SIZE);
     BACK_BUF = calloc(1, SIZE);
-    if (!SKY_BUF || !BACK_BUF) return -1;
+    if (!SKY_BUF || !SUB_BUF || !BACK_BUF) return -1;
     SKYF = BACK = *screen;
     SKYF.p = SKY_BUF;
     BACK.p = BACK_BUF;
@@ -315,7 +318,13 @@ int frontend_init(struct fbi *screen, int rot)
         }
     }
 
+    memcpy(SUB_BUF, SKY_BUF, SIZE);                                   /* plain sky, copied before the buttons go on */
     launcher_draw();                                                  /* the buttons live in the cached background */
+    SKYF.p = SUB_BUF;
+    canvas_begin(&SKYF, rot);
+    menu_draw_panel();                                                /* menus get their own cached background */
+    SKYF.p = SKY_BUF;
+    canvas_begin(&SKYF, rot);
 
     /* flame grid: ~320 cells across whatever the screen width is */
     CELL = LW / 320 > 1 ? LW / 320 : 1;
@@ -336,6 +345,14 @@ int frontend_init(struct fbi *screen, int rot)
 
 int frontend_input(int ev)
 {
+    if (MENU >= 0) {                                                  /* inside an (empty) menu */
+        if (ev == IN_BACK) MENU = -1;
+        return -1;
+    }
+    if (ev == IN_ACCEPT && (SEL == 0 || SEL == 1)) {                  /* Games / Settings */
+        MENU = SEL == 0 ? MENU_GAMES : MENU_SETTINGS;
+        return -1;
+    }
     if (ev == IN_PREV) SEL = (SEL + LAUNCHER_BUTTONS - 1) % LAUNCHER_BUTTONS;
     else if (ev == IN_NEXT) SEL = (SEL + 1) % LAUNCHER_BUTTONS;
     else if (ev == IN_ACCEPT) { PRESS_MS = NOW_MS ? NOW_MS : 1; return SEL; }
@@ -352,11 +369,15 @@ void frontend_frame(unsigned ms)
     }
     if (ms - LAST_MS >= TICK_MS) LAST_MS = ms;                        /* too far behind: skip ahead */
 
-    memcpy(BACK_BUF, SKY_BUF, SIZE);
+    memcpy(BACK_BUF, MENU >= 0 ? SUB_BUF : SKY_BUF, SIZE);
     canvas_begin(&BACK, ROT);
     flame_draw();
     ember_draw(TK);
-    int flash = PRESS_MS && ms - PRESS_MS < 260 ? 256 - (int)(ms - PRESS_MS) * 256 / 260 : 0;
-    launcher_draw_selection(SEL, ms, flash);
+    if (MENU >= 0) {
+        menu_draw_text(MENU);
+    } else {
+        int flash = PRESS_MS && ms - PRESS_MS < 260 ? 256 - (int)(ms - PRESS_MS) * 256 / 260 : 0;
+        launcher_draw_selection(SEL, ms, flash);
+    }
     memcpy(SCREEN->p, BACK_BUF, SIZE);
 }

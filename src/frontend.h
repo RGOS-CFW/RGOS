@@ -12,8 +12,9 @@ int frontend_init(struct fbi *screen, int rot);
  * Frames are composed off-screen and copied over in one go, so there is no flicker. */
 void frontend_frame(unsigned ms);
 
-/* Feed one navigation event (IN_PREV / IN_NEXT / IN_ACCEPT from input.h) to the launcher.
- * Returns the index of the button that was just activated, or -1 if nothing was. */
+/* Feed one navigation event (from input.h) to the frontend. Games and Settings open their
+ * (empty) menu here, IN_BACK closes it again. Returns the index of a launcher button that needs
+ * the caller to act (Restart = 2, Power Off = 3), or -1 if there is nothing for the caller. */
 int frontend_input(int ev);
 
 #endif
