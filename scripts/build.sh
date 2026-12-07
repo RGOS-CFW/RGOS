@@ -63,6 +63,7 @@
 #          PROSYSTEM_REF=master     prosystem-libretro (Atari 7800) git ref
 #          A5200_REF=master         libretro a5200 (Atari 5200) git ref
 #          GAMBATTE_REF=master      gambatte-libretro (Game Boy + Game Boy Color) git ref
+#          HANDY_REF=master         Handy libretro (Atari Lynx) git ref
 #          MGBA_REF=master          mgba libretro (Game Boy Advance) git ref
 #          GENESIS_PLUS_GX_REF=master Genesis Plus GX libretro (Game Gear, Master System and Genesis) git ref
 #          STELLA_REF=master        stella2014-libretro (Atari 2600) git ref
@@ -120,6 +121,8 @@ STELLA_REF="${STELLA_REF:-master}"
 STELLA_URL="${STELLA_URL:-https://github.com/libretro/stella2014-libretro.git}"
 GAMBATTE_REF="${GAMBATTE_REF:-master}"
 GAMBATTE_URL="${GAMBATTE_URL:-https://github.com/libretro/gambatte-libretro.git}"
+HANDY_REF="${HANDY_REF:-master}"
+HANDY_URL="${HANDY_URL:-https://github.com/libretro/libretro-handy.git}"
 MGBA_REF="${MGBA_REF:-master}"
 MGBA_URL="${MGBA_URL:-https://github.com/libretro/mgba.git}"
 GENESIS_PLUS_GX_REF="${GENESIS_PLUS_GX_REF:-master}"
@@ -172,6 +175,7 @@ STELLA_SRC="$WORK/stella2014-src"
 A5200_SRC="$WORK/a5200-src"
 PROSYSTEM_SRC="$WORK/prosystem-src"
 GAMBATTE_SRC="$WORK/gambatte-src"
+HANDY_SRC="$WORK/handy-src"
 MGBA_SRC="$WORK/mgba-src"
 GENESIS_PLUS_GX_SRC="$WORK/genesis-plus-gx-src"
 CPS1_SRC="$WORK/cps1-src"
@@ -197,9 +201,9 @@ check_deps() {
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 fetch_sources() {
-    log "Fetching RetroArch ($RA_REF) and the cores (NES fceumm $FCEUMM_REF, Atari 2600 stella2014 $STELLA_REF, Atari 5200 a5200 $A5200_REF, Atari 7800 prosystem $PROSYSTEM_REF, Game Boy/Color gambatte $GAMBATTE_REF, GBA mgba $MGBA_REF, Game Gear + Master System + Genesis Genesis Plus GX $GENESIS_PLUS_GX_REF, Capcom CPS1/2/3 fbalpha2012 $CPS1_REF/$CPS2_REF/$CPS3_REF, FinalBurn Neo $FBNEO_REF)"
-    rm -rf "$RA_SRC" "$FCEUMM_SRC" "$STELLA_SRC" "$A5200_SRC" "$PROSYSTEM_SRC" "$GAMBATTE_SRC" "$MGBA_SRC" "$GENESIS_PLUS_GX_SRC" "$CPS1_SRC" "$CPS2_SRC" "$CPS3_SRC" "$FBNEO_SRC"
-    mkdir -p "$RA_SRC" "$FCEUMM_SRC" "$STELLA_SRC" "$A5200_SRC" "$PROSYSTEM_SRC" "$GAMBATTE_SRC" "$MGBA_SRC" "$GENESIS_PLUS_GX_SRC" "$CPS1_SRC" "$CPS2_SRC" "$CPS3_SRC" "$FBNEO_SRC"
+    log "Fetching RetroArch ($RA_REF) and the cores (NES fceumm $FCEUMM_REF, Atari 2600 stella2014 $STELLA_REF, Atari 5200 a5200 $A5200_REF, Atari 7800 prosystem $PROSYSTEM_REF, Game Boy/Color gambatte $GAMBATTE_REF, Atari Lynx Handy $HANDY_REF, GBA mgba $MGBA_REF, Game Gear + Master System + Genesis Genesis Plus GX $GENESIS_PLUS_GX_REF, Capcom CPS1/2/3 fbalpha2012 $CPS1_REF/$CPS2_REF/$CPS3_REF, FinalBurn Neo $FBNEO_REF)"
+    rm -rf "$RA_SRC" "$FCEUMM_SRC" "$STELLA_SRC" "$A5200_SRC" "$PROSYSTEM_SRC" "$GAMBATTE_SRC" "$HANDY_SRC" "$MGBA_SRC" "$GENESIS_PLUS_GX_SRC" "$CPS1_SRC" "$CPS2_SRC" "$CPS3_SRC" "$FBNEO_SRC"
+    mkdir -p "$RA_SRC" "$FCEUMM_SRC" "$STELLA_SRC" "$A5200_SRC" "$PROSYSTEM_SRC" "$GAMBATTE_SRC" "$HANDY_SRC" "$MGBA_SRC" "$GENESIS_PLUS_GX_SRC" "$CPS1_SRC" "$CPS2_SRC" "$CPS3_SRC" "$FBNEO_SRC"
     git -C "$RA_SRC" init -q
     git -C "$RA_SRC" fetch -q --depth 1 "$RA_URL" "$RA_REF"
     git -C "$RA_SRC" checkout -q FETCH_HEAD
@@ -235,6 +239,11 @@ fetch_sources() {
     [[ -f "$GAMBATTE_SRC/Makefile" ]] || die "no Makefile in the gambatte source ($GAMBATTE_URL)"
     sed -i -e 's/-O[3s]\b/-O2 -ffunction-sections -fdata-sections/g' \
            -e 's/-Wl,--\?no-undefined/& -Wl,--gc-sections/' "$GAMBATTE_SRC/Makefile"
+    # Atari Lynx: Handy libretro core.
+    git -C "$HANDY_SRC" init -q
+    git -C "$HANDY_SRC" fetch -q --depth 1 "$HANDY_URL" "$HANDY_REF"
+    git -C "$HANDY_SRC" checkout -q FETCH_HEAD
+    [[ -f "$HANDY_SRC/Makefile" ]] || die "no Makefile in the Handy source ($HANDY_URL)"
     # Game Boy Advance: mGBA (Makefile.libretro in the repo root); the GBA is the heaviest core here, so keep -O2
     git -C "$MGBA_SRC" init -q
     git -C "$MGBA_SRC" fetch -q --depth 1 "$MGBA_URL" "$MGBA_REF"
@@ -304,13 +313,13 @@ build_buildroot() {
     tar -xf "$tb" -C "$BR_SRC" --strip-components=1
     export BR2_DL_DIR="${BR2_DL_DIR:-$WORK/dl}"
     local args=(-C "$BR_SRC" "O=$BR_OUT" "BR2_EXTERNAL=$EXT"
-                "RGOS_SRC=$ROOT/distributions/RGOS/src" "RGOS_GEN=$GEN" "RGOS_RA_SRC=$RA_SRC" "RGOS_FCEUMM_SRC=$FCEUMM_SRC" "RGOS_STELLA2014_SRC=$STELLA_SRC" "RGOS_A5200_SRC=$A5200_SRC" "RGOS_PROSYSTEM_SRC=$PROSYSTEM_SRC" "RGOS_GAMBATTE_SRC=$GAMBATTE_SRC" "RGOS_MGBA_SRC=$MGBA_SRC" "RGOS_GENESIS_PLUS_GX_SRC=$GENESIS_PLUS_GX_SRC"
+                "RGOS_SRC=$ROOT/distributions/RGOS/src" "RGOS_GEN=$GEN" "RGOS_RA_SRC=$RA_SRC" "RGOS_FCEUMM_SRC=$FCEUMM_SRC" "RGOS_STELLA2014_SRC=$STELLA_SRC" "RGOS_A5200_SRC=$A5200_SRC" "RGOS_PROSYSTEM_SRC=$PROSYSTEM_SRC" "RGOS_GAMBATTE_SRC=$GAMBATTE_SRC" "RGOS_HANDY_SRC=$HANDY_SRC" "RGOS_MGBA_SRC=$MGBA_SRC" "RGOS_GENESIS_PLUS_GX_SRC=$GENESIS_PLUS_GX_SRC"
                 "RGOS_FBA_CPS1_SRC=$CPS1_SRC" "RGOS_FBA_CPS2_SRC=$CPS2_SRC" "RGOS_FBA_CPS3_SRC=$CPS3_SRC" "RGOS_FBNEO_SRC=$FBNEO_SRC"
                 "RGOS_DEFS=$RGOS_DEFS")
     make "${args[@]}" rgos_defconfig
     make "${args[@]}"
     local f
-    for f in opt/rgos/init opt/rgos/bin/rgos-launcher opt/rgos/bin/retroarch opt/rgos/lib/fceumm_libretro.so opt/rgos/lib/stella2014_libretro.so opt/rgos/lib/a5200_libretro.so opt/rgos/lib/prosystem_libretro.so opt/rgos/lib/gambatte_libretro.so opt/rgos/lib/mgba_libretro.so opt/rgos/lib/genesis_plus_gx_libretro.so opt/rgos/lib/fbalpha2012_cps1_libretro.so opt/rgos/lib/fbalpha2012_cps2_libretro.so opt/rgos/lib/fbalpha2012_cps3_libretro.so opt/rgos/lib/fbneo_libretro.so opt/rgos/etc/retroarch.cfg; do
+    for f in opt/rgos/init opt/rgos/bin/rgos-launcher opt/rgos/bin/retroarch opt/rgos/lib/fceumm_libretro.so opt/rgos/lib/stella2014_libretro.so opt/rgos/lib/a5200_libretro.so opt/rgos/lib/prosystem_libretro.so opt/rgos/lib/gambatte_libretro.so opt/rgos/lib/handy_libretro.so opt/rgos/lib/mgba_libretro.so opt/rgos/lib/genesis_plus_gx_libretro.so opt/rgos/lib/fbalpha2012_cps1_libretro.so opt/rgos/lib/fbalpha2012_cps2_libretro.so opt/rgos/lib/fbalpha2012_cps3_libretro.so opt/rgos/lib/fbneo_libretro.so opt/rgos/etc/retroarch.cfg; do
         [[ -f "$BR_OUT/target/$f" ]] || die "Buildroot did not produce target/$f"
     done
     # the launcher must carry this device's profile: a silent fallback to another one would use the wrong
@@ -323,6 +332,7 @@ build_buildroot() {
     file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/a5200_libretro.so" || die "a5200 core was not built for aarch64"
     file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/prosystem_libretro.so" || die "prosystem core was not built for aarch64"
     file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/gambatte_libretro.so" || die "gambatte core was not built for aarch64"
+    file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/handy_libretro.so" || die "Handy Atari Lynx core was not built for aarch64"
     file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/mgba_libretro.so" || die "mgba core was not built for aarch64"
     file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/genesis_plus_gx_libretro.so" || die "Genesis Plus GX core was not built for aarch64"
     for f in fbalpha2012_cps1 fbalpha2012_cps2 fbalpha2012_cps3 fbneo; do
@@ -345,6 +355,7 @@ stage_rootfs() {
     cp "$T/opt/rgos/lib/a5200_libretro.so" "$ROOTFS/lib/"
     cp "$T/opt/rgos/lib/prosystem_libretro.so" "$ROOTFS/lib/"
     cp "$T/opt/rgos/lib/gambatte_libretro.so" "$ROOTFS/lib/"
+    cp "$T/opt/rgos/lib/handy_libretro.so" "$ROOTFS/lib/"
     cp "$T/opt/rgos/lib/mgba_libretro.so" "$ROOTFS/lib/"
     cp "$T/opt/rgos/lib/genesis_plus_gx_libretro.so" "$ROOTFS/lib/"
     cp "$T/opt/rgos/lib/fbalpha2012_cps1_libretro.so" "$T/opt/rgos/lib/fbalpha2012_cps2_libretro.so" "$T/opt/rgos/lib/fbalpha2012_cps3_libretro.so" "$T/opt/rgos/lib/fbneo_libretro.so" "$ROOTFS/lib/"

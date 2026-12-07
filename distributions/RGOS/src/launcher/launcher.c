@@ -813,6 +813,7 @@ static const struct sysdef SYSTEMS[] = {
     {"Atari 2600", "atari2600", "/lib/stella2014_libretro.so", ".a26 .bin .zip", "1.3333"},
     {"Atari 5200", "atari5200", "/lib/a5200_libretro.so", ".a52 .bin .car .zip", "1.3333"},
     {"Atari 7800", "atari7800", "/lib/prosystem_libretro.so", ".a78 .bin .zip", "1.3333"},
+    {"Atari Lynx", "lynx", "/lib/handy_libretro.so", ".lnx .lyx .zip", "1.5686"},
     {"Game Boy", "gb", "/lib/gambatte_libretro.so", ".gb .dmg .zip", "1.1111"},          /* 160x144, square pixels */
     {"Game Boy Color", "gbc", "/lib/gambatte_libretro.so", ".gbc .zip", "1.1111"},
     {"Game Boy Advance", "gba", "/lib/mgba_libretro.so", ".gba .agb .zip", "1.5"},   /* 240x160 */

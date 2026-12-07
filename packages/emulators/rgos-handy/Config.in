@@ -1,0 +1,4 @@
+config BR2_PACKAGE_RGOS_HANDY
+	bool "rgos-handy"
+	help
+	  Handy libretro core (Atari Lynx)
