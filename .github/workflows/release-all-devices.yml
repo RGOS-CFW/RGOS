@@ -8,6 +8,21 @@ on:
         required: false
         type: string
         default: ""
+      device_anbernic_rg35xx_h:
+        description: "Build: Anbernic RG35XX H"
+        required: false
+        type: boolean
+        default: true
+      device_trimui_smart_pro:
+        description: "Build: TrimUI Smart Pro"
+        required: false
+        type: boolean
+        default: true
+      device_trimui_smart_pro_s:
+        description: "Build: TrimUI Smart Pro S"
+        required: false
+        type: boolean
+        default: true
       boot_fs:
         description: "Boot partition layout used for all devices"
         required: true
@@ -61,31 +76,48 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  select:
+    name: Select devices
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Build device matrix from selection
+        id: matrix
+        env:
+          SEL_RG35XX_H: ${{ inputs.device_anbernic_rg35xx_h }}
+          SEL_TSP: ${{ inputs.device_trimui_smart_pro }}
+          SEL_TSPS: ${{ inputs.device_trimui_smart_pro_s }}
+        run: |
+          set -euo pipefail
+          entries=()
+          if [[ "$SEL_RG35XX_H" == "true" ]]; then
+            entries+=('{"device":"anbernic-rg35xx-h","label":"Anbernic RG35XX H","knulli_soc":"h700","knulli_asset_device":"rg35xx-h","supports_kmods":true,"doc":"ANBERNIC_RG35XX_H.md"}')
+          fi
+          if [[ "$SEL_TSP" == "true" ]]; then
+            entries+=('{"device":"trimui-smart-pro","label":"TrimUI Smart Pro","knulli_soc":"a133","knulli_asset_device":"trimui-smart-pro","supports_kmods":false,"doc":"TRIMUI_SMART_PRO.md"}')
+          fi
+          if [[ "$SEL_TSPS" == "true" ]]; then
+            entries+=('{"device":"trimui-smart-pro-s","label":"TrimUI Smart Pro S","knulli_soc":"t527","knulli_asset_device":"trimui-smart-pro-s","supports_kmods":true,"doc":"TRIMUI_SMART_PRO_S.md"}')
+          fi
+          if (( ${#entries[@]} == 0 )); then
+            echo "No devices selected. Tick at least one device." >&2
+            exit 1
+          fi
+          matrix="$(printf '%s\n' "${entries[@]}" | jq -sc '{include: .}')"
+          echo "Selected: $matrix"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build ${{ matrix.label }}
+    needs: select
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
       contents: read
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - device: anbernic-rg35xx-h
-            label: Anbernic RG35XX H
-            knulli_soc: h700
-            knulli_asset_device: rg35xx-h
-            supports_kmods: true
-          - device: trimui-smart-pro
-            label: TrimUI Smart Pro
-            knulli_soc: a133
-            knulli_asset_device: trimui-smart-pro
-            supports_kmods: false
-          - device: trimui-smart-pro-s
-            label: TrimUI Smart Pro S
-            knulli_soc: t527
-            knulli_asset_device: trimui-smart-pro-s
-            supports_kmods: true
+      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
     env:
       DEVICE: ${{ matrix.device }}
       BOOT_FS: ${{ inputs.boot_fs || 'raw' }}
@@ -179,7 +211,7 @@ jobs:
   release:
     name: Publish combined GitHub Release
     runs-on: ubuntu-24.04
-    needs: build
+    needs: [select, build]
     if: needs.build.result == 'success'
     permissions:
       contents: write
@@ -197,6 +229,7 @@ jobs:
       - name: Prepare checksums and release notes
         id: metadata
         env:
+          MATRIX: ${{ needs.select.outputs.matrix }}
           RUN_STARTED_AT: ${{ github.run_started_at }}
           REQUESTED_RELEASE_TAG: ${{ inputs.release_tag }}
           BOOT_FS: ${{ inputs.boot_fs || 'raw' }}
@@ -212,6 +245,7 @@ jobs:
           fi
           test -n "$(find release-assets -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
           (cd release-assets && sha256sum -- *.img.gz > SHA256SUMS)
+          printf '%s' "$MATRIX" | jq -r --arg tag "$tag" --arg repo "$GITHUB_REPOSITORY" '.include[] | "| \(.label) | [RGOS-\(.device)-\($tag).img.gz](https://github.com/\($repo)/releases/download/\($tag)/RGOS-\(.device)-\($tag).img.gz) | [documentation](https://github.com/\($repo)/blob/main/distributions/RGOS/docs/\(.doc)) |"' > "$RUNNER_TEMP/device_rows.md"
           cat > RELEASE_NOTES.md <<EOF
           <img src="https://raw.githubusercontent.com/RGOS-CFW/RGOS/main/projects/RGOS/logos/rgos-logo.png" width=192>
 
@@ -225,9 +259,7 @@ jobs:
 
           | Device/Platform | Download Package | Documentation |
           |---|---|---|
-          | Anbernic RG35XX H | [RGOS-anbernic-rg35xx-h-${tag}.img.gz](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/RGOS-anbernic-rg35xx-h-${tag}.img.gz) | [documentation](https://github.com/${GITHUB_REPOSITORY}/blob/main/distributions/RGOS/docs/ANBERNIC_RG35XX_H.md) |
-          | TrimUI Smart Pro | [RGOS-trimui-smart-pro-${tag}.img.gz](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/RGOS-trimui-smart-pro-${tag}.img.gz) | [documentation](https://github.com/${GITHUB_REPOSITORY}/blob/main/distributions/RGOS/docs/TRIMUI_SMART_PRO.md) |
-          | TrimUI Smart Pro S | [RGOS-trimui-smart-pro-s-${tag}.img.gz](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/RGOS-trimui-smart-pro-s-${tag}.img.gz) | [documentation](https://github.com/${GITHUB_REPOSITORY}/blob/main/distributions/RGOS/docs/TRIMUI_SMART_PRO_S.md) |
+          $(cat "$RUNNER_TEMP/device_rows.md")
 
           ## Installation
 
