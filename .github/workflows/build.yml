@@ -113,7 +113,7 @@ jobs:
       - name: Upload image
         uses: actions/upload-artifact@v4
         with:
-          name: RG OS-${{ env.DEVICE }}-${{ env.BOOT_FS }}-mmc${{ env.BOOT_MMC }}
+          name: RGOS-${{ env.DEVICE }}-${{ env.BOOT_FS }}-mmc${{ env.BOOT_MMC }}
           path: out/
           if-no-files-found: error
           retention-days: 14
