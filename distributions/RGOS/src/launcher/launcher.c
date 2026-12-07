@@ -37,21 +37,19 @@
 /* ------------------------------------------------------------------------
  * Input configuration
  *
- * The TrimUI Smart Pro (A133) and Smart Pro S (T527) have NO evdev gamepad. Their buttons and
- * sticks hang off two small MCUs that talk to the SoC over UART (the stock OS reads them with
- * trimui_inputd). Each MCU streams 8-byte frames, 8N1 (19200 baud on the Smart Pro, 9600 on the
- * Smart Pro S); the port names, baud rate and power GPIOs come from device.h:
+ * Device input paths are intentionally profile-specific:
+ * - TrimUI Smart Pro (A133): UART MCU frames, using the known ttyS ports and GPIO setup.
+ * - TrimUI Smart Pro S (A523): evdev gamepad is preferred; the legacy ttyAS MCU parser is
+ *   available only when explicitly enabled with rgos.padl=ttyAS7 and rgos.padr=ttyAS5 overrides.
+ * - RG35XX H: Linux evdev gamepad.
  *
- *      FF  ??  BTN  xH xL  yH yL  FE        (BTN = button bitmask, x/y = stick)
+ * The optional UART frame format is 8 bytes, 8N1:
+ *      FF  ??  BTN  xH xL  yH yL  FE
+ * The Smart Pro's left MCU (ttyS4) and right MCU (ttyS3) button maps are retained below.
  *
- *   left MCU  (Smart Pro ttyS4):  bit2 UP  bit3 LEFT  bit4 RIGHT  bit5 DOWN
- *                                 bit0 L1  bit1 L2    bit7 MODE
- *   right MCU (Smart Pro ttyS3):  bit4 A   bit5 B     bit2 X  bit3 Y
- *                                 bit6 SELECT  bit7 START  bit0 R1  bit1 R2
- *
- * The MCUs (and the stick supply) are switched on through GPIOs, see pad_power_on(). Reading
- * them at the wrong baud rate yields only 0xE0/0x00 noise; on devices with a fallback baud
- * rate baud_probe() swaps to it until valid frames show up.
+ * GPIOs are only driven when the active device profile explicitly lists them. The Smart Pro S
+ * profile deliberately has no default GPIO list because the earlier PK15 assignment was not
+ * confirmed on hardware. A baud fallback is used only on profiles that define one.
  *
  * CON_DEV is the debug UART console: type on any serial terminal:
  *            a/d or arrows = left/right, Enter or Space = A (select),
@@ -2184,8 +2182,8 @@ static void pwr_defaults(void)
     }
 }
 
-/* rgos.pwr=335,12:0,13:in  ->  GPIO 335 high, 12 low, 13 input. An empty value means "touch no GPIO"
- * (for when the kernel already powers the pad MCUs). Replaces the profile's list. */
+/* rgos.pwr=12,13:in  ->  GPIO 12 high, 13 input. An empty value means "touch no GPIO".
+ * Replaces the profile's list; only use explicit pins after confirming the board pinout. */
 static void pwr_parse(const char *v)
 {
     npwr = 0;
@@ -2381,7 +2379,7 @@ static void ev_scan(void)
         ev_cnt[i] = 0;
         if (ioctl(fd, EVIOCGNAME(sizeof ev_name[i]), ev_name[i]) < 0) snprintf(ev_name[i], sizeof ev_name[i], "?");
         ev_is_pad[i] = 0;
-#if defined(RGOS_DEVICE_RG35XXH)
+#if defined(RGOS_DEVICE_RG35XXH) || defined(RGOS_DEVICE_TSPS)
         {
             unsigned long bits[(KEY_MAX + 8 * sizeof(unsigned long)) / (8 * sizeof(unsigned long))];
             memset(bits, 0, sizeof bits);
@@ -2399,7 +2397,7 @@ static void ev_scan(void)
                 ev_min[i][a] = ai.minimum; ev_max[i][a] = ai.maximum;
             }
         }
-#if defined(RGOS_DEVICE_RG35XXH)
+#if defined(RGOS_DEVICE_RG35XXH) || defined(RGOS_DEVICE_TSPS)
         if (ev_is_pad[i]) for (int a = 0; a < ABS_CNT; a++) {
             struct input_absinfo ai;
             if (ioctl(fd, EVIOCGABS(a), &ai) == 0 && ai.maximum > ai.minimum) {
@@ -2723,10 +2721,10 @@ static int uin_open(void)
     if (uin_fd < 0) return -1;
     ioctl(uin_fd, UI_SET_EVBIT, EV_KEY);
     for (int i = 0; i < NPADBTN; i++) ioctl(uin_fd, UI_SET_KEYBIT, PADBTN[i].code);
-#if defined(RGOS_DEVICE_RG35XXH)
-    /* The H700 kernel exposes the built-in controller as evdev. Advertise the Linux
-     * gamepad key/axis namespace on our virtual pad so RetroArch can consume the same
-     * controls through one stable device, independent of eventN numbering. */
+#if defined(RGOS_DEVICE_RG35XXH) || defined(RGOS_DEVICE_TSPS)
+    /* On evdev-based targets, advertise the Linux gamepad key/axis namespace on our virtual
+     * pad so RetroArch can consume the same controls through one stable device, independent
+     * of eventN numbering. */
     for (int c = BTN_MISC; c <= KEY_MAX; c++) ioctl(uin_fd, UI_SET_KEYBIT, c);
     ioctl(uin_fd, UI_SET_EVBIT, EV_ABS);
     for (int c = ABS_X; c <= ABS_MAX; c++) ioctl(uin_fd, UI_SET_ABSBIT, c);
@@ -2741,7 +2739,7 @@ static int uin_open(void)
             u.absmax[PADAX[i].code] = STICK_MAX;
         }
     }
-#if defined(RGOS_DEVICE_RG35XXH)
+#if defined(RGOS_DEVICE_RG35XXH) || defined(RGOS_DEVICE_TSPS)
     for (int c = ABS_X; c <= ABS_MAX; c++) {
         u.absmin[c] = -32768;
         u.absmax[c] = 32767;
@@ -2776,10 +2774,10 @@ static void uin_emit(int type, int code, int val)
 
 static void uin_ev_passthrough(const struct input_event *e)
 {
-#if defined(RGOS_DEVICE_RG35XXH)
+#if defined(RGOS_DEVICE_RG35XXH) || defined(RGOS_DEVICE_TSPS)
     if (uin_fd < 0 || !e) return;
-    /* Keep the original Linux button/axis codes: the stock H700 input driver already
-     * describes the controller in the standard evdev gamepad namespace. */
+    /* Keep the original Linux button/axis codes: the kernel input driver describes the
+     * controller in the standard evdev gamepad namespace. */
     if (e->type == EV_KEY && e->code <= KEY_MAX)
         uin_emit(EV_KEY, e->code, e->value);
     else if (e->type == EV_ABS && e->code <= ABS_MAX)
@@ -3048,12 +3046,10 @@ static void gm_resume(void)
     kill(game_pid, SIGCONT);
 }
 
-/* What the panel really scans out can differ from what fbdev reports. On the Smart Pro S fbdev
- * says 1280x720 (virtual 1280x1440) while the display engine reads the very same memory as a
- * portrait 720x1280 surface, 2880 bytes per row (Knulli issue #121). Drawing with fbdev's numbers
- * shears the picture, so for such devices (DEV_FB_PORTRAIT, or rgos.fb=portrait) the buffer is
- * treated as the portrait panel it is and rotated in software, like on the Smart Pro.
- * rgos.fb=native trusts fbdev as reported; rgos.rot=0|90|180|270 forces the rotation. */
+/* Some device kernels expose framebuffer geometry that differs from the physical panel scanout.
+ * Trust fbdev by default; only use the portrait reinterpretation for a profile or explicit
+ * rgos.fb=portrait override. rgos.fb=native always trusts the reported geometry, and
+ * rgos.rot=0|90|180|270 can independently set the software rotation. */
 struct disp { int w, h, stride, rot, forced; };
 
 static struct disp disp_probe(const struct fb_var_screeninfo *v, const struct fb_fix_screeninfo *x)

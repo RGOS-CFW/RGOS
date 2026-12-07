@@ -304,8 +304,8 @@ int main(void)
 #endif
 #if defined(RGOS_DEVICE_RG35XXH)
     check(npwr == 0, "RG35XX H default: no TrimUI controller power GPIOs");
-#elif DEV_FB_PORTRAIT
-    check(npwr == 1 && pwr_num[0] == 335 && pwr_val[0] == 1, "TSPS default: PK15 (GPIO 335) driven high");
+#elif defined(RGOS_DEVICE_TSPS)
+    check(npwr == 0, "TSPS default: no unverified controller power GPIO is driven");
 #else
     check(npwr == 4 && pwr_num[0] == 110 && pwr_num[2] == 243 && pwr_val[2] == -1, "TSP default: GPIOs 110/114/243(in)/107 as before");
 #endif
@@ -333,32 +333,30 @@ int main(void)
 
     /* --- framebuffer geometry --- */
     struct fb_fix_screeninfo x; memset(&x, 0, sizeof x);
-    struct fb_var_screeninfo l = var(1280, 720, 1440);     /* what the Smart Pro S fbdev reports */
+    struct fb_var_screeninfo l = var(1280, 720, 1440);     /* synthetic landscape fbdev for override tests */
     x.line_length = 5120;
     cmdline_override = "";
     struct disp d = disp_probe(&l, &x);
-#if DEV_FB_PORTRAIT
+#if defined(RGOS_DEVICE_TSPS)
+    check(!d.forced && d.w == 1280 && d.h == 720 && d.stride == 5120 && d.rot == 0,
+          "TSPS: use the kernel-reported native framebuffer by default");
+    check(!strcmp(fb_env, "1280x720:5120:0"), "TSPS: native RGOS_FB handed to RetroArch");
+    cmdline_override = "rgos.fb=portrait";
+    d = disp_probe(&l, &x);
     check(d.forced && d.w == 720 && d.h == 1280 && d.stride == 2880 && d.rot == 90,
-          "TSPS: landscape-reporting fbdev is treated as the 720x1280 portrait surface");
-    check(!strcmp(fb_env, "720x1280:2880:90"), "TSPS: RGOS_FB handed to RetroArch");
-    check((size_t)d.stride * d.h * 2 == (size_t)x.line_length * l.yres_virtual, "TSPS: one portrait page is exactly half the mapping");
-    cmdline_override = "rgos.fb=native";
+          "TSPS: portrait interpretation is an explicit 90-degree override only");
+    cmdline_override = "rgos.fb=native rgos.rot=270";
     d = disp_probe(&l, &x);
-    check(!d.forced && d.w == 1280 && d.h == 720 && d.stride == 5120 && d.rot == 0, "rgos.fb=native trusts fbdev");
-    cmdline_override = "rgos.rot=270";
-    d = disp_probe(&l, &x);
-    check(d.forced && d.rot == 270, "rgos.rot=270 flips the rotation");
+    check(!d.forced && d.rot == 270, "TSPS: native framebuffer rotation can be overridden");
     cmdline_override = "rgos.rot=45";
     d = disp_probe(&l, &x);
-    check(d.rot == 90, "invalid rgos.rot ignored");
+    check(d.rot == 0, "TSPS: invalid rotation override is ignored");
     cmdline_override = "";
-    struct fb_var_screeninfo tight = var(1280, 720, 700);
-    d = disp_probe(&tight, &x);
-    check(!d.forced, "TSPS: no override when the portrait page would not fit the mapping");
     struct fb_var_screeninfo pp = var(720, 1280, 2560);
     struct fb_fix_screeninfo xp; memset(&xp, 0, sizeof xp); xp.line_length = 2880;
     d = disp_probe(&pp, &xp);
-    check(!d.forced && d.w == 720 && d.h == 1280 && d.rot == 90, "TSPS: an fbdev that already reports portrait is left alone");
+    check(!d.forced && d.w == 720 && d.h == 1280 && d.rot == 90,
+          "TSPS: already-portrait framebuffer geometry is preserved");
 #else
     check(!d.forced && d.w == 1280 && d.h == 720 && d.stride == 5120 && d.rot == 0, "TSP: reported geometry is used as is");
     struct fb_var_screeninfo pp = var(720, 1280, 2560);

@@ -5,10 +5,10 @@
  * panel height, keeping the aspect ratio. RGOS_ASPECT (float, set by the launcher per system)
  * overrides the aspect ratio, e.g. 1.3333 for the NES (8:7 pixels).
  *
- * RGOS_FB ("WxH:STRIDE:ROT", also set by the launcher) says how the panel really scans the
- * framebuffer memory, which on the Smart Pro S differs from what fbdev reports (portrait
- * 720x1280, 2880 byte pitch, although fbdev says 1280x720). ROT is 0, 90, 180 or 270. Without it
- * the geometry fbdev reports is used. */
+ * RGOS_FB ("WxH:STRIDE:ROT", also set by the launcher) optionally describes a framebuffer layout
+ * that differs from the kernel's reported geometry. The Smart Pro S target trusts fbdev by
+ * default; an explicit board diagnostic can select a different layout. Without RGOS_FB, the
+ * geometry fbdev reports is used. */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>

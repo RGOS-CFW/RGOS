@@ -40,7 +40,7 @@
 # "RGOS", generated below) with a pinned Bootlin aarch64 glibc toolchain. The kernel is still
 # Knulli's vendor BSP kernel (Allwinner A133 needs the vendor tree, it is not in mainline/Buildroot).
 #
-# Devices: trimui-smart-pro (default, A133), trimui-smart-pro-s (T527/A523, TG5050), anbernic-rg35xx-h (H700); Knulli lists it
+# Devices: trimui-smart-pro (A133), trimui-smart-pro-s (A523/TG5050, dedicated Cortex-A55 profile), anbernic-rg35xx-h (H700); Knulli lists it
 #          as an early release, see distributions/RGOS/docs/TRIMUI_SMART_PRO_S.md), plus the other A133/H700 names below.
 #          DEVICE=trimui-smart-pro-s ./build.sh
           DEVICE=anbernic-rg35xx-h ./build.sh
@@ -136,9 +136,18 @@ FBNEO_URL="${FBNEO_URL:-https://github.com/libretro/FBNeo.git}"
 # Launcher hardware profile (distributions/RGOS/src/common/device.h) and the name the kernel gives the debug UART:
 # the A523 BSP calls its UARTs ttyAS<n>, the A133 BSP ttyS<n>.
 case "$DEVICE" in
-    trimui-smart-pro-s) RGOS_DEVICE=tsps; CON_TTY=ttyAS0; PROFILE_MARK=ttyAS7; PAYLOAD_PART=userdata ;;
-    anbernic-rg35xx-h) RGOS_DEVICE=rg35xxh; CON_TTY=ttyS0; PROFILE_MARK=rgosnopadl; PAYLOAD_PART=boot-resource ;;
-    *)                  RGOS_DEVICE=tsp;  CON_TTY=ttyS0;  PROFILE_MARK=ttyS4; PAYLOAD_PART=boot-resource ;;
+    trimui-smart-pro-s)
+        RGOS_DEVICE=tsps; CON_TTY=ttyAS0; PROFILE_MARK=rgosnopadl; PAYLOAD_PART=userdata
+        BUILDROOT_DEFCONFIG=rgos_tsps_defconfig
+        ;;
+    anbernic-rg35xx-h)
+        RGOS_DEVICE=rg35xxh; CON_TTY=ttyS0; PROFILE_MARK=rgosnopadl; PAYLOAD_PART=boot-resource
+        BUILDROOT_DEFCONFIG=rgos_defconfig
+        ;;
+    *)
+        RGOS_DEVICE=tsp; CON_TTY=ttyS0; PROFILE_MARK=ttyS4; PAYLOAD_PART=boot-resource
+        BUILDROOT_DEFCONFIG=rgos_defconfig
+        ;;
 esac
 RGOS_DEFS="-DRGOS_DEVICE_$(printf '%s' "$RGOS_DEVICE" | tr 'a-z' 'A-Z')"
 # console=tty0 last => /dev/console is the handheld's screen; the UART is the other console.
@@ -271,7 +280,7 @@ write_buildroot_external() {
     rm -rf "$EXT"
     cp -r "$ROOT/projects/RGOS/buildroot" "$EXT"
     mkdir -p "$EXT/configs"
-    cp "$ROOT/config/buildroot/rgos_defconfig" "$EXT/configs/rgos_defconfig"
+    cp "$ROOT/config/buildroot/$BUILDROOT_DEFCONFIG" "$EXT/configs/rgos_defconfig"
     mkdir -p "$EXT/package"
     cp -r "$ROOT/packages/rgos" "$EXT/package/rgos-pkg"
     cp -r "$ROOT/packages/emulators" "$EXT/package/emulators-lr"
@@ -283,7 +292,7 @@ write_buildroot_external() {
 }
 
 build_buildroot() {
-    log "Building the RG OS userland with Buildroot $BUILDROOT_VERSION"
+    log "Building the RG OS userland with Buildroot $BUILDROOT_VERSION ($BUILDROOT_DEFCONFIG)"
     local tb="$WORK/dl/buildroot-${BUILDROOT_VERSION}.tar.xz"
     mkdir -p "$WORK/dl"
     [[ -s "$tb" ]] || curl -fL --retry 3 -o "$tb" "$BUILDROOT_URL"
@@ -454,10 +463,10 @@ note: RG35XX H support uses the KNULLI H700 kernel/boot chain and Linux evdev in
 EOT
     elif [[ "$RGOS_DEVICE" == tsps ]]; then
         cat >&2 <<'EOT'
-note: the TrimUI Smart Pro S profile has not been run on hardware. Knulli itself ships the Smart Pro S as an
-      early release, and the pad UART order, the +5 V GPIO and the display rotation are best guesses. If the
-      handheld misbehaves, read distributions/RGOS/docs/TRIMUI_SMART_PRO_S.md (the launcher shows a diagnostics line on its
-      Games screen, and each guess can be changed with a kernel command line override).
+note: the Smart Pro S is built as a separate A523/Cortex-A55 target. The launcher prefers kernel evdev input,
+      trusts the reported framebuffer geometry, and does not drive an unverified GPIO. The KNULLI vendor kernel
+      and device tree are retained for the boot path. This build still requires validation on a real device;
+      see distributions/RGOS/docs/TRIMUI_SMART_PRO_S.md for diagnostics and optional UART overrides.
 EOT
     fi
 }
