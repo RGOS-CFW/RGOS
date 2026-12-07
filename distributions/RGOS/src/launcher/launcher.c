@@ -990,13 +990,84 @@ typedef void (*rowfn)(int, struct row *);
 struct lanim { float pos, top, knob[8]; int init; };
 static struct lanim lanim[16];                          /* per screen id: highlight row, first visible row, switch knobs */
 
+
+/* ---- optional local game cover art ----
+ * Artwork is supplied by the user; the launcher never downloads or scrapes it.
+ * Place uncompressed 24-bit or 32-bit BMP files at:
+ *   /share/boxart/<system-folder>/<exact-rom-filename>.bmp
+ */
+static unsigned rd16(const unsigned char *p) { return (unsigned)p[0] | ((unsigned)p[1] << 8); }
+static unsigned rd32(const unsigned char *p) { return (unsigned)p[0] | ((unsigned)p[1] << 8) | ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24); }
+
+static void draw_game_cover(void)
+{
+    if (rom_sel < 0 || rom_sel >= rom_n || sys_sel < 0 || sys_sel >= NSYS)
+        return;
+
+    char path[512];
+    snprintf(path, sizeof path, SHARE_MNT "/boxart/%s/%s.bmp",
+             SYSTEMS[sys_sel].dir, rom_name[rom_sel]);
+    FILE *fp = fopen(path, "rb");
+    int box_w = LW * 25 / 100, box_h = LH * 48 / 100;
+    int bx = LW * 70 / 100, by = LH * 29 / 100;
+    if (box_w < 40) box_w = 40;
+    if (box_h < 50) box_h = 50;
+    rrect(bx - 5, by - 5, box_w + 10, box_h + 10, 8, C_CARD, bg_at(by + box_h / 2));
+    if (!fp) {
+        ftext_c(FT_SMALL, bx + box_w / 2, by + box_h / 2, "No cover art", C_DIM, C_CARD);
+        return;
+    }
+
+    unsigned char hdr[54];
+    if (fread(hdr, 1, sizeof hdr, fp) != sizeof hdr || hdr[0] != 'B' || hdr[1] != 'M' ||
+        rd32(hdr + 14) < 40 || rd16(hdr + 26) != 1 ||
+        (rd16(hdr + 28) != 24 && rd16(hdr + 28) != 32) || rd32(hdr + 30) != 0) {
+        fclose(fp);
+        ftext_c(FT_SMALL, bx + box_w / 2, by + box_h / 2, "Unsupported image", C_DIM, C_CARD);
+        return;
+    }
+    int iw = (int)rd32(hdr + 18), ih = (int)rd32(hdr + 22);
+    int top_down = ih < 0;
+    if (ih < 0) ih = -ih;
+    int bpp = rd16(hdr + 28) / 8;
+    unsigned offset = rd32(hdr + 10);
+    if (iw <= 0 || ih <= 0 || iw > 2048 || ih > 2048) {
+        fclose(fp);
+        return;
+    }
+    int dw = box_w, dh = (int)((long long)box_w * ih / iw);
+    if (dh > box_h) { dh = box_h; dw = (int)((long long)box_h * iw / ih); }
+    if (dw < 1 || dh < 1) { fclose(fp); return; }
+    int dx = bx + (box_w - dw) / 2, dy = by + (box_h - dh) / 2;
+    size_t stride = ((size_t)iw * bpp + 3u) & ~3u;
+    unsigned char *row = malloc(stride);
+    if (!row || fseek(fp, (long)offset, SEEK_SET) != 0) {
+        free(row); fclose(fp); return;
+    }
+    for (int y = 0; y < dh; y++) {
+        int sy = (int)((long long)y * ih / dh);
+        int file_y = top_down ? sy : ih - 1 - sy;
+        if (fseek(fp, (long)(offset + (size_t)file_y * stride), SEEK_SET) != 0 ||
+            fread(row, 1, stride, fp) != stride) break;
+        for (int x = 0; x < dw; x++) {
+            int sx = (int)((long long)x * iw / dw);
+            const unsigned char *p = row + (size_t)sx * bpp;
+            fill_rect(dx + x, dy + y, 1, 1, RGB(p[2], p[1], p[0]));
+        }
+    }
+    free(row);
+    fclose(fp);
+}
+
 static void draw_list(int id, const char *title, int n, int sel, int *top, rowfn rf, const char *empty, const char *hint)
 {
     struct lanim *la = &lanim[id & 15];
     int ty = LH * 125 / 1000;
     ftext_c(FT_TITLE, LW / 2, ty, title, C_TITLE, bg_at(ty));
 
-    int w = LW * 64 / 100, x0 = (LW - w) / 2, y0 = LH * 20 / 100;
+    int w = LW * (id == SC_ROMS ? 57 : 64) / 100;
+    int x0 = id == SC_ROMS ? LW * 5 / 100 : (LW - w) / 2;
+    int y0 = LH * 20 / 100;
     int rh = LH * 85 / 1000, gap = LH * 12 / 1000, pitch = rh + gap, rad = rh / 4, pad = rh * 40 / 100;
     int rows = (LH * 87 / 100 - y0 + gap) / pitch;
     if (rows < 1) rows = 1;
@@ -1483,6 +1554,7 @@ static void draw_screen(int screen, int sel)
         char em[64];
         snprintf(em, sizeof em, share_mounted ? "No ROMs in roms/%s" : "SHARE partition not mounted", SYSTEMS[sys_sel].dir);
         draw_list(screen, SYSTEMS[sys_sel].name, rom_n, rom_sel, &rom_top, rom_row, em, "A=Play,X=Favorite,B=Back");
+        draw_game_cover();
         draw_diag();
         return;
     }
