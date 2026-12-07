@@ -17,4 +17,7 @@ RG OS is an open source Linux emulation distribution for retro handhelds built o
 By joining our [Discord Server](https://discord.gg/PmQeRvpGa), you can help grow our community as well as chat with us, get support and much more.
 
 # Credits & Thanks
-- Credits to Knulli for the TrimUI Smart Pro Kernel.
+- Credits to Knulli for the Linux kernel, bootloader and Device Trees RG OS boots with.
+- Thanks to the Buildroot, RetroArch and libretro projects and the authors of the emulator cores RG OS ships.
+- The launcher uses the Inter typeface, licensed under the SIL Open Font License.
+- Thanks to our testers for testing out RG OS, reporting bugs and giving feedback. 
