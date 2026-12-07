@@ -37,6 +37,7 @@ python3 projects/RGOS/tests/test_mastersystem.py || rc=1
 python3 projects/RGOS/tests/test_neogeo.py || rc=1
 python3 projects/RGOS/tests/test_ngp.py || rc=1
 python3 projects/RGOS/tests/test_pce.py || rc=1
+python3 projects/RGOS/tests/test_pico8.py || rc=1
 echo "== kernel modules (KMODS_DIR) + compact layout =="
 python3 projects/RGOS/tests/test_kmods.py >/dev/null && echo ok || rc=1
 python3 projects/RGOS/tests/test_tsps_target.py || rc=1
