@@ -10,6 +10,7 @@ on:
         options:
           - trimui-smart-pro
           - trimui-smart-pro-s
+          - anbernic-rg35xx-h
       boot_fs:
         description: "Boot partition layout: raw = bare boot.img with Knulli's untouched env (default), fat = FAT32 + patched U-Boot env"
         type: choice
@@ -38,7 +39,7 @@ on:
         type: string
         default: scarab
       kmods:
-        description: "Smart Pro S only: take the kernel modules (display driver) from Knulli's root file system and put them in the ramdisk"
+        description: "For Smart Pro S / RG35XX H: copy KNULLI kernel modules into the RGOS ramdisk"
         type: choice
         default: "yes"
         options:
@@ -74,14 +75,15 @@ jobs:
       # The S display driver is probably a module that only lives in Knulli's squashfs root file system.
       # Fetch Knulli's S image, loop-mount it and copy /lib/modules out (tools/grab_kmods.sh). Not fatal: without
       # modules the build still runs (and warns), and the log of this step shows what the image looks like.
-      - name: Grab Knulli kernel modules (Smart Pro S)
-        if: env.DEVICE == 'trimui-smart-pro-s' && inputs.kmods != 'no'
+      - name: Grab KNULLI kernel modules (Smart Pro S / RG35XX H)
+        if: (env.DEVICE == 'trimui-smart-pro-s' || env.DEVICE == 'anbernic-rg35xx-h') && inputs.kmods != 'no'
         continue-on-error: true
         run: |
           set -euo pipefail
           img="$RUNNER_TEMP/knulli.img"
           trap 'rm -f "$img"' EXIT
-          url="https://github.com/knulli-cfw/knulli-linux/releases/download/${KNULLI_TAG}/knulli-t527-${DEVICE}-${KNULLI_CODENAME}-${KNULLI_TAG}.img.gz"
+          soc=t527; [[ "$DEVICE" == anbernic-rg35xx-h ]] && soc=h700
+          url="https://github.com/knulli-cfw/knulli-linux/releases/download/${KNULLI_TAG}/knulli-${soc}-${DEVICE}-${KNULLI_CODENAME}-${KNULLI_TAG}.img.gz"
           df -h / | tail -1
           curl -fL --retry 3 "$url" | gzip -dc > "$img"
           ls -l "$img"

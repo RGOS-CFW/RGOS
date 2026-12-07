@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 rc=0
-for prof in "" "-DRGOS_DEVICE_TSPS"; do
+for prof in "" "-DRGOS_DEVICE_TSPS" "-DRGOS_DEVICE_RG35XXH"; do
     echo "== launcher: profile ${prof:--DRGOS_DEVICE_TSP} =="
     gcc -Wall -Wextra -Wno-unused-parameter $prof -Isrc/common -o "$T/dev" tests/test_device.c -lm
     "$T/dev" || rc=1

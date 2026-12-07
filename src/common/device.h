@@ -26,7 +26,20 @@
 
 #include <termios.h>
 
-#if defined(RGOS_DEVICE_TSPS)
+#if defined(RGOS_DEVICE_RG35XXH)
+
+#define DEV_NAME          "RG35XXH"
+#define DEV_PADL          "rgosnopadl"  /* H700 controls arrive through Linux evdev, not UART MCUs */
+#define DEV_PADR          "rgosnopadr"
+#define DEV_PAD_BAUD      B19200
+#define DEV_PAD_BAUD_ALT  0
+#define DEV_PWR_GPIOS     { }
+#define DEV_FB_PORTRAIT   0
+#define DEV_FB_ROT        0
+#define DEV_STICK_INV     0x5               /* unused for evdev axes; keeps UART override defaults consistent */
+#define DEV_PAYLOAD_PART  "boot-resource"
+
+#elif defined(RGOS_DEVICE_TSPS)
 
 #define DEV_NAME          "TSPS"
 #define DEV_PADL          "ttyAS7"

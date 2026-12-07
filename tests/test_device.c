@@ -298,7 +298,13 @@ int main(void)
     /* --- pad power GPIOs --- */
     cmdline_override = "";
     config_load();
-#if DEV_FB_PORTRAIT
+#if defined(RGOS_DEVICE_RG35XXH)
+    check(!strcmp(DEV_NAME, "RG35XXH") && DEV_FB_ROT == 0 && !DEV_FB_PORTRAIT, "RG35XX H: native landscape framebuffer profile");
+    check(!strcmp(DEV_PAYLOAD_PART, "boot-resource"), "RG35XX H: payload partition profile");
+#endif
+#if defined(RGOS_DEVICE_RG35XXH)
+    check(npwr == 0, "RG35XX H default: no TrimUI controller power GPIOs");
+#elif DEV_FB_PORTRAIT
     check(npwr == 1 && pwr_num[0] == 335 && pwr_val[0] == 1, "TSPS default: PK15 (GPIO 335) driven high");
 #else
     check(npwr == 4 && pwr_num[0] == 110 && pwr_num[2] == 243 && pwr_val[2] == -1, "TSP default: GPIOs 110/114/243(in)/107 as before");

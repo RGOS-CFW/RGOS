@@ -40,9 +40,10 @@
 # "RGOS", generated below) with a pinned Bootlin aarch64 glibc toolchain. The kernel is still
 # Knulli's vendor BSP kernel (Allwinner A133 needs the vendor tree, it is not in mainline/Buildroot).
 #
-# Devices: trimui-smart-pro (default, A133), trimui-smart-pro-s (T527/A523, TG5050; Knulli lists it
+# Devices: trimui-smart-pro (default, A133), trimui-smart-pro-s (T527/A523, TG5050), anbernic-rg35xx-h (H700); Knulli lists it
 #          as an early release, see docs/TRIMUI_SMART_PRO_S.md), plus the other A133/H700 names below.
 #          DEVICE=trimui-smart-pro-s ./build.sh
+          DEVICE=anbernic-rg35xx-h ./build.sh
 #
 # Usage:   ./build.sh
 # Needs:   curl git make python3 gzip + Buildroot's host requirements (needs internet, not root;
@@ -87,6 +88,7 @@ DEVICE="${DEVICE:-trimui-smart-pro}"
 if [[ -z "${KNULLI_SOC:-}" ]]; then
     case "$DEVICE" in
         trimui-smart-pro-s) KNULLI_SOC=t527 ;;     # Allwinner A523/T527 (sun55iw3), kernel 5.15
+        anbernic-rg35xx-h) KNULLI_SOC=h700 ;;
         trimui-smart-pro|trimui-brick|powkiddy-v90s|powkiddy-v20) KNULLI_SOC=a133 ;;
         *) KNULLI_SOC=h700 ;;
     esac
@@ -129,6 +131,7 @@ FBNEO_URL="${FBNEO_URL:-https://github.com/libretro/FBNeo.git}"
 # the A523 BSP calls its UARTs ttyAS<n>, the A133 BSP ttyS<n>.
 case "$DEVICE" in
     trimui-smart-pro-s) RGOS_DEVICE=tsps; CON_TTY=ttyAS0; PROFILE_MARK=ttyAS7; PAYLOAD_PART=userdata ;;
+    anbernic-rg35xx-h) RGOS_DEVICE=rg35xxh; CON_TTY=ttyS0; PROFILE_MARK=rgos-no-pad-left; PAYLOAD_PART=boot-resource ;;
     *)                  RGOS_DEVICE=tsp;  CON_TTY=ttyS0;  PROFILE_MARK=ttyS4; PAYLOAD_PART=boot-resource ;;
 esac
 RGOS_DEFS="-DRGOS_DEVICE_$(printf '%s' "$RGOS_DEVICE" | tr 'a-z' 'A-Z')"
@@ -364,7 +367,7 @@ build_ramdisk() {
     fi
     python3 -I "$TOOLS/knulli_tool.py" kmods --knulli-dir "$KNULLI_DIR" --output "$rdx" "${kargs[@]}"
     cp "$BR_OUT/target/opt/rgos/init" "$WORK/init"
-    if [[ "$RGOS_DEVICE" == tsps ]]; then RD_MAX="${RD_MAX:-48000000}"; else RD_MAX="${RD_MAX:-3850000}"; fi   # S: boot partition is sized to fit
+    if [[ "$RGOS_DEVICE" == tsps || "$RGOS_DEVICE" == rg35xxh ]]; then RD_MAX="${RD_MAX:-48000000}"; else RD_MAX="${RD_MAX:-3850000}"; fi   # S: boot partition is sized to fit
     python3 -I "$TOOLS/knulli_tool.py" cpio --init "$WORK/init" --extra "$rdx" --output "$RD_FILE"
     if (( $(stat -c %s "$RD_FILE") > RD_MAX )) && [[ -d "$rdx/lib/modules" ]]; then
         # the Smart Pro's boot partition is only 15 MiB: Knulli's modules must not push the boot.img out of it
@@ -428,7 +431,12 @@ assemble_image() {
 
 device_notice() {
     log "Device $DEVICE: launcher profile '$RGOS_DEVICE', Knulli SoC '$KNULLI_SOC', console $CON_TTY"
-    if [[ "$RGOS_DEVICE" == tsps ]]; then
+    if [[ "$RGOS_DEVICE" == rg35xxh ]]; then
+        cat >&2 <<'EOT'
+note: RG35XX H support uses the KNULLI H700 kernel/boot chain and Linux evdev input. It is an
+      initial integration and must be validated on the target hardware (including the panel revision).
+EOT
+    elif [[ "$RGOS_DEVICE" == tsps ]]; then
         cat >&2 <<'EOT'
 note: the TrimUI Smart Pro S profile has not been run on hardware. Knulli itself ships the Smart Pro S as an
       early release, and the pad UART order, the +5 V GPIO and the display rotation are best guesses. If the

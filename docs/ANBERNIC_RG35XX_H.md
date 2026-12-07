@@ -1,0 +1,41 @@
+# Anbernic RG35XX H (Allwinner H700) — initial RG OS target
+
+Build with the dedicated KNULLI H700 image as the boot/kernel source:
+
+```sh
+DEVICE=anbernic-rg35xx-h ./build.sh
+```
+
+The GitHub Actions **Build RGOS image** workflow also offers `anbernic-rg35xx-h`.
+The expected base asset for the default release settings is
+`knulli-h700-rg35xx-h-scarab-20260511.img.gz`.
+
+## Hardware profile
+
+- SoC: Allwinner H700, 64-bit ARM Cortex-A53
+- Panel: 3.5-inch 640×480 IPS (panel revision / DTB compatibility is inherited from KNULLI)
+- Input: Linux evdev gamepad devices; the RG OS launcher forwards standard Linux key and
+  absolute-axis events into its virtual uinput controller while a game is running. Axis ranges are
+  copied from the detected hardware input device.
+- UART pad MCU and TrimUI power GPIO handling are disabled for this target.
+- Display is treated as native landscape framebuffer geometry; no TrimUI rotation is applied.
+
+The build workflow also attempts to extract the matching KNULLI kernel modules from its root
+filesystem and place them in the RG OS initramfs. This is needed for drivers that are modules rather
+than built into the vendor kernel. The RG35XX H has Wi-Fi, Bluetooth, HDMI output and a dual microSD
+arrangement. Their support is provided only to the extent exposed by the selected KNULLI
+kernel/modules and this minimal RG OS userspace; this target does not yet provide dedicated RG OS
+configuration screens or validation for those features.
+
+## Important validation status
+
+This is an initial software integration, not a claim of verified full hardware support. It has
+not been boot-tested on a physical RG35XX H. In particular, confirm the correct KNULLI release
+asset, partition layout and `SHARE` first-boot behavior, panel revision/DTB, audio, suspend/resume,
+charging/battery reporting, Wi-Fi, Bluetooth, HDMI, and all controller buttons/analogue axes on
+the actual unit before treating an image as release-ready. Do not flash an image built from this
+branch to a card containing data you need to keep.
+
+Official hardware specifications: https://anbernic.com/products/rg35xx-h
+KNULLI device/kernel information: https://knulli.org/devices/anbernic/rg35xx-h/
+KNULLI H700 firmware layout background: https://knulli.org/guides/firmware-extraction/h700-firmware-extract/

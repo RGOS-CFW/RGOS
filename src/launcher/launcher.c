@@ -243,6 +243,8 @@ static char fb_env[48];                    /* "WxH:STRIDE:ROT", handed to RetroA
 static unsigned long ev_total __attribute__((unused));   /* evdev key presses seen */
 static int ev_lastcode __attribute__((unused));
 static int ev_fd[MAX_EV];
+static int ev_is_pad[MAX_EV];
+static int uin_fd = -1;
 static char ev_name[MAX_EV][40];
 static unsigned long ev_cnt[MAX_EV];
 
@@ -2365,7 +2367,8 @@ static void uart_log(void)
 }
 
 /* ---- evdev fallback: any /dev/input/event* gamepad/keys (USB pad, gpio keys, ...) ---- */
-static int ev_min[MAX_EV][2], ev_max[MAX_EV][2], ev_dir[MAX_EV][2];   /* ABS_X / ABS_Y state */
+static int ev_min[MAX_EV][2], ev_max[MAX_EV][2], ev_dir[MAX_EV][2];
+static int ev_abs_min[MAX_EV][ABS_CNT], ev_abs_max[MAX_EV][ABS_CNT], ev_abs_valid[MAX_EV][ABS_CNT];   /* ABS_X / ABS_Y state */
 static void ev_scan(void)
 {
     char path[32];
@@ -2377,6 +2380,18 @@ static void ev_scan(void)
         ev_fd[i] = fd;
         ev_cnt[i] = 0;
         if (ioctl(fd, EVIOCGNAME(sizeof ev_name[i]), ev_name[i]) < 0) snprintf(ev_name[i], sizeof ev_name[i], "?");
+        ev_is_pad[i] = 0;
+#if defined(RGOS_DEVICE_RG35XXH)
+        {
+            unsigned long bits[(KEY_MAX + 8 * sizeof(unsigned long)) / (8 * sizeof(unsigned long))];
+            memset(bits, 0, sizeof bits);
+            if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof bits), bits) >= 0) {
+                int codes[] = {BTN_GAMEPAD, BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST, BTN_TL, BTN_TR};
+                for (size_t k = 0; k < sizeof codes / sizeof codes[0]; k++)
+                    if (bits[codes[k] / (8 * sizeof(unsigned long))] & (1UL << (codes[k] % (8 * sizeof(unsigned long))))) ev_is_pad[i] = 1;
+            }
+        }
+#endif
         for (int a = 0; a < 2; a++) {
             struct input_absinfo ai;
             ev_min[i][a] = -32768; ev_max[i][a] = 32767; ev_dir[i][a] = 0;
@@ -2384,6 +2399,16 @@ static void ev_scan(void)
                 ev_min[i][a] = ai.minimum; ev_max[i][a] = ai.maximum;
             }
         }
+#if defined(RGOS_DEVICE_RG35XXH)
+        if (ev_is_pad[i]) for (int a = 0; a < ABS_CNT; a++) {
+            struct input_absinfo ai;
+            if (ioctl(fd, EVIOCGABS(a), &ai) == 0 && ai.maximum > ai.minimum) {
+                ev_abs_min[i][a] = ai.minimum;
+                ev_abs_max[i][a] = ai.maximum;
+                ev_abs_valid[i][a] = 1;
+            }
+        }
+#endif
     }
 }
 
@@ -2411,15 +2436,18 @@ static void ev_abs_dir(int i, int axis, int value)      /* stick: 25%/75% thresh
     ev_dir[i][axis] = d;
 }
 
+static void uin_ev_passthrough(const struct input_event *e);
+
 static void ev_pump(int i)
 {
     struct input_event e[16];
     for (;;) {
         ssize_t n = read(ev_fd[i], e, sizeof e);
         if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
-        if (n <= 0) { close(ev_fd[i]); ev_fd[i] = 0; return; }       /* device unplugged */
+        if (n <= 0) { close(ev_fd[i]); ev_fd[i] = 0; ev_is_pad[i] = 0; return; }       /* device unplugged */
         for (ssize_t k = 0; k < n / (ssize_t)sizeof e[0]; k++) {
             if (e[k].type != EV_SYN) ev_cnt[i]++;
+            if (ev_is_pad[i]) uin_ev_passthrough(&e[k]);
             if (e[k].type == EV_KEY && e[k].value == 1) { ev_total++; ev_lastcode = e[k].code; ev_key(e[k].code); }
             else if (e[k].type == EV_ABS) {
                 if (e[k].code == ABS_HAT0X && e[k].value) { ev_total++; kpush(e[k].value < 0 ? K_LEFT : K_RIGHT); }
@@ -2685,7 +2713,6 @@ static const struct { int role, axis, code; } PADAX[] = {      /* joydev axes 0.
     {R_PADL, 0, ABS_X}, {R_PADL, 1, ABS_Y}, {R_PADR, 0, ABS_RX}, {R_PADR, 1, ABS_RY},
 };
 #define NPADAX ((int)(sizeof PADAX / sizeof PADAX[0]))
-static int uin_fd = -1;
 static unsigned uin_cur;
 static int uin_axv[NPADAX];
 
@@ -2696,6 +2723,14 @@ static int uin_open(void)
     if (uin_fd < 0) return -1;
     ioctl(uin_fd, UI_SET_EVBIT, EV_KEY);
     for (int i = 0; i < NPADBTN; i++) ioctl(uin_fd, UI_SET_KEYBIT, PADBTN[i].code);
+#if defined(RGOS_DEVICE_RG35XXH)
+    /* The H700 kernel exposes the built-in controller as evdev. Advertise the Linux
+     * gamepad key/axis namespace on our virtual pad so RetroArch can consume the same
+     * controls through one stable device, independent of eventN numbering. */
+    for (int c = BTN_MISC; c <= KEY_MAX; c++) ioctl(uin_fd, UI_SET_KEYBIT, c);
+    ioctl(uin_fd, UI_SET_EVBIT, EV_ABS);
+    for (int c = ABS_X; c <= ABS_MAX; c++) ioctl(uin_fd, UI_SET_ABSBIT, c);
+#endif
     struct uinput_user_dev u;
     memset(&u, 0, sizeof u);
     if (stick_fmt != SF_OFF) {
@@ -2706,6 +2741,19 @@ static int uin_open(void)
             u.absmax[PADAX[i].code] = STICK_MAX;
         }
     }
+#if defined(RGOS_DEVICE_RG35XXH)
+    for (int c = ABS_X; c <= ABS_MAX; c++) {
+        u.absmin[c] = -32768;
+        u.absmax[c] = 32767;
+        u.absfuzz[c] = 16;
+        u.absflat[c] = 128;
+        for (int i = 0; i < MAX_EV; i++) if (ev_is_pad[i] && ev_abs_valid[i][c]) {
+            u.absmin[c] = ev_abs_min[i][c];
+            u.absmax[c] = ev_abs_max[i][c];
+            break;
+        }
+    }
+#endif
     snprintf(u.name, UINPUT_MAX_NAME_SIZE, "RGOS Pad");
     u.id.bustype = BUS_VIRTUAL; u.id.vendor = 0x474f; u.id.product = 0x0001; u.id.version = 1;
     if (write(uin_fd, &u, sizeof u) != (ssize_t)sizeof u || ioctl(uin_fd, UI_DEV_CREATE) < 0) {
@@ -2724,6 +2772,23 @@ static void uin_emit(int type, int code, int val)
     ev.type = (unsigned short)type; ev.code = (unsigned short)code; ev.value = val;
     ssize_t r = write(uin_fd, &ev, sizeof ev);
     (void)r;
+}
+
+static void uin_ev_passthrough(const struct input_event *e)
+{
+#if defined(RGOS_DEVICE_RG35XXH)
+    if (uin_fd < 0 || !e) return;
+    /* Keep the original Linux button/axis codes: the stock H700 input driver already
+     * describes the controller in the standard evdev gamepad namespace. */
+    if (e->type == EV_KEY && e->code <= KEY_MAX)
+        uin_emit(EV_KEY, e->code, e->value);
+    else if (e->type == EV_ABS && e->code <= ABS_MAX)
+        uin_emit(EV_ABS, e->code, e->value);
+    else if (e->type == EV_SYN && e->code == SYN_REPORT)
+        uin_emit(EV_SYN, SYN_REPORT, 0);
+#else
+    (void)e;
+#endif
 }
 
 static void uin_sync(void)
