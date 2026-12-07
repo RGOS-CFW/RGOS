@@ -1,0 +1,79 @@
+# Building RG OS
+
+## Quick start
+
+```sh
+./build.sh                                   # TrimUI Smart Pro (default)
+DEVICE=trimui-smart-pro-s ./build.sh         # TrimUI Smart Pro S
+DEVICE=anbernic-rg35xx-h ./build.sh          # Anbernic RG35XX H
+```
+
+The result is `out/RG OS-<device>.img.gz`. Flash it with the steps on the
+[device page](../devices/TRIMUI_SMART_PRO.md). `dd` overwrites whatever you point it at,
+so double-check the target with `lsblk`.
+
+`./build.sh` just calls `scripts/build.sh`. `make build`, `make test`, `make clean`
+(removes `work/` and `out/`) and `make distclean` (also removes `.cache/`) are
+available too.
+
+## Host requirements
+
+Linux with internet access (not root): `curl git make python3 gzip` plus Buildroot's
+requirements. On Debian/Ubuntu:
+
+```sh
+sudo apt install build-essential patch perl rsync wget cpio unzip bc file xz-utils
+```
+
+## What gets built
+
+RG OS takes the bootloader, partition table and vendor kernel from a Knulli release
+image and replaces everything above that: a static `/init`, the launcher, RetroArch
+with a framebuffer video driver, and the emulator cores. Userland is cross-built by
+Buildroot (a pinned aarch64 glibc toolchain) through the `RGOS` external tree. See
+the header of `scripts/build.sh` for the full description.
+
+## Common environment variables
+
+| Variable | Meaning |
+|---|---|
+| `DEVICE` | Device id; selects the Knulli asset and launcher profile |
+| `KNULLI_TAG`, `KNULLI_CODENAME`, `KNULLI_IMG_URL` | Which Knulli image to take boot files from |
+| `BOOT_FS` | `raw` (default) or `fat` boot partition layout |
+| `CMDLINE` | Extra kernel command line, e.g. `rgos.rot=270 rgos.fb=native` |
+| `KMODS_DIR` | Extra kernel modules to put in the ramdisk (`tools/grab_kmods.sh`) |
+| `<CORE>_REF` / `<CORE>_URL` | Pin or change the git source of a core (`MAME_REF`, `SNES9X_REF`, ...) |
+| `BUILDROOT_VERSION`, `BUILDROOT_SHA256` | Buildroot release and optional checksum |
+| `WORK`, `OUT` | Work and output directories |
+
+Most cores follow `master` by default. Pin the `*_REF` values when you need a
+reproducible build.
+
+## GitHub Actions
+
+| Workflow | Use |
+|---|---|
+| `build-<device>.yml` | Build one device's image |
+| `release-all-devices.yml` | Build the selected devices and publish a release (tag `YYYYMMDD`) |
+
+Run them from the Actions tab with **Run workflow**.
+
+## Tests
+
+```sh
+make test        # or: bash projects/RGOS/tests/run.sh
+```
+
+Host-only tests, no hardware or Buildroot needed: launcher device profiles, the input
+self-test, the quit effect at every rotation, favorites/history storage and the
+RetroArch framebuffer driver.
+
+## Adding a system
+
+1. Add a Buildroot package under `packages/emulators/rgos-<core>/` (`Config.in` and
+   `.mk`) and enable it through the Buildroot external tree
+   (`projects/RGOS/buildroot/Config.in` and `config/buildroot/*_defconfig`).
+2. Add the core's fetch step and `*_REF`/`*_URL` variables to `scripts/build.sh`, and
+   add its `.so` to the file check there.
+3. Add an entry to `SYSTEMS[]` in `src/launcher/launcher.c`.
+4. Document it in [SYSTEMS_AND_ROMS.md](../games/SYSTEMS_AND_ROMS.md).
