@@ -298,11 +298,17 @@ int main(void)
     /* --- pad power GPIOs --- */
     cmdline_override = "";
     config_load();
+#if defined(RGOS_DEVICE_RG34XXSP)
+    check(!strcmp(DEV_NAME, "RG34XXSP") && DEV_FB_ROT == 0 && !DEV_FB_PORTRAIT, "RG34XX-SP: native landscape framebuffer profile");
+    check(!strcmp(DEV_PAYLOAD_PART, "boot-resource"), "RG34XX-SP: payload partition profile");
+#endif
 #if defined(RGOS_DEVICE_RG35XXH)
     check(!strcmp(DEV_NAME, "RG35XXH") && DEV_FB_ROT == 0 && !DEV_FB_PORTRAIT, "RG35XX H: native landscape framebuffer profile");
     check(!strcmp(DEV_PAYLOAD_PART, "boot-resource"), "RG35XX H: payload partition profile");
 #endif
-#if defined(RGOS_DEVICE_RG35XXH)
+#if defined(RGOS_DEVICE_RG34XXSP)
+    check(npwr == 0, "RG34XX-SP default: no TrimUI controller power GPIOs");
+#elif defined(RGOS_DEVICE_RG35XXH)
     check(npwr == 0, "RG35XX H default: no TrimUI controller power GPIOs");
 #elif defined(RGOS_DEVICE_TSPS)
     check(npwr == 0, "TSPS default: no unverified controller power GPIO is driven");

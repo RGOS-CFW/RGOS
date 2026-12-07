@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 rc=0
-for prof in "" "-DRGOS_DEVICE_TSPS" "-DRGOS_DEVICE_RG35XXH"; do
+for prof in "" "-DRGOS_DEVICE_TSPS" "-DRGOS_DEVICE_RG35XXH" "-DRGOS_DEVICE_RG34XXSP"; do
     echo "== launcher: profile ${prof:--DRGOS_DEVICE_TSP} =="
     gcc -Wall -Wextra -Wno-unused-parameter $prof -Idistributions/RGOS/src/common -o "$T/dev" projects/RGOS/tests/test_device.c -lm
     "$T/dev" || rc=1
@@ -43,5 +43,6 @@ python3 projects/RGOS/tests/test_snes.py || rc=1
 echo "== kernel modules (KMODS_DIR) + compact layout =="
 python3 projects/RGOS/tests/test_kmods.py >/dev/null && echo ok || rc=1
 python3 projects/RGOS/tests/test_tsps_target.py || rc=1
+python3 projects/RGOS/tests/test_rg34xxsp_target.py || rc=1
 exit $rc
 

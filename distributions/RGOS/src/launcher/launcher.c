@@ -41,7 +41,7 @@
  * - TrimUI Smart Pro (A133): UART MCU frames, using the known ttyS ports and GPIO setup.
  * - TrimUI Smart Pro S (A523): evdev gamepad is preferred; the legacy ttyAS MCU parser is
  *   available only when explicitly enabled with rgos.padl=ttyAS7 and rgos.padr=ttyAS5 overrides.
- * - RG35XX H: Linux evdev gamepad.
+ * - RG35XX H, RG34XX-SP: Linux evdev gamepad (the SP also closes/opens its lid through an EV_SW SW_LID switch).
  *
  * The optional UART frame format is 8 bytes, 8N1:
  *      FF  ??  BTN  xH xL  yH yL  FE
@@ -2524,7 +2524,7 @@ static void ev_scan(void)
         ev_cnt[i] = 0;
         if (ioctl(fd, EVIOCGNAME(sizeof ev_name[i]), ev_name[i]) < 0) snprintf(ev_name[i], sizeof ev_name[i], "?");
         ev_is_pad[i] = 0;
-#if defined(RGOS_DEVICE_RG35XXH) || defined(RGOS_DEVICE_TSPS)
+#if defined(RGOS_EVDEV_PAD)
         {
             unsigned long bits[(KEY_MAX + 8 * sizeof(unsigned long)) / (8 * sizeof(unsigned long))];
             memset(bits, 0, sizeof bits);
@@ -2542,7 +2542,7 @@ static void ev_scan(void)
                 ev_min[i][a] = ai.minimum; ev_max[i][a] = ai.maximum;
             }
         }
-#if defined(RGOS_DEVICE_RG35XXH) || defined(RGOS_DEVICE_TSPS)
+#if defined(RGOS_EVDEV_PAD)
         if (ev_is_pad[i]) for (int a = 0; a < ABS_CNT; a++) {
             struct input_absinfo ai;
             if (ioctl(fd, EVIOCGABS(a), &ai) == 0 && ai.maximum > ai.minimum) {
@@ -2595,6 +2595,14 @@ static void ev_pump(int i)
                 if (e[k].value == 1) suspend_requested = 1;
                 continue;
             }
+#if defined(RGOS_DEVICE_RG34XXSP)
+            /* Clamshell: closing the lid suspends, exactly like the power key. Opening it needs no
+             * action here (the wake source resumes system_suspend()); the switch is never a game input. */
+            if (e[k].type == EV_SW && e[k].code == SW_LID) {
+                if (e[k].value == 1) suspend_requested = 1;
+                continue;
+            }
+#endif
             if (ev_is_pad[i]) uin_ev_passthrough(&e[k]);
             if (e[k].type == EV_KEY && e[k].value == 1) { ev_total++; ev_lastcode = e[k].code; ev_key(e[k].code); }
             else if (e[k].type == EV_ABS) {
@@ -2871,7 +2879,7 @@ static int uin_open(void)
     if (uin_fd < 0) return -1;
     ioctl(uin_fd, UI_SET_EVBIT, EV_KEY);
     for (int i = 0; i < NPADBTN; i++) ioctl(uin_fd, UI_SET_KEYBIT, PADBTN[i].code);
-#if defined(RGOS_DEVICE_RG35XXH) || defined(RGOS_DEVICE_TSPS)
+#if defined(RGOS_EVDEV_PAD)
     /* On evdev-based targets, advertise the Linux gamepad key/axis namespace on our virtual
      * pad so RetroArch can consume the same controls through one stable device, independent
      * of eventN numbering. */
@@ -2889,7 +2897,7 @@ static int uin_open(void)
             u.absmax[PADAX[i].code] = STICK_MAX;
         }
     }
-#if defined(RGOS_DEVICE_RG35XXH) || defined(RGOS_DEVICE_TSPS)
+#if defined(RGOS_EVDEV_PAD)
     for (int c = ABS_X; c <= ABS_MAX; c++) {
         u.absmin[c] = -32768;
         u.absmax[c] = 32767;
@@ -2924,7 +2932,7 @@ static void uin_emit(int type, int code, int val)
 
 static void uin_ev_passthrough(const struct input_event *e)
 {
-#if defined(RGOS_DEVICE_RG35XXH) || defined(RGOS_DEVICE_TSPS)
+#if defined(RGOS_EVDEV_PAD)
     if (uin_fd < 0 || !e) return;
     /* Keep the original Linux button/axis codes: the kernel input driver describes the
      * controller in the standard evdev gamepad namespace. */

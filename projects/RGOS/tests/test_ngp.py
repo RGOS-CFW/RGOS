@@ -12,7 +12,7 @@ assert "rgos-mednafen-ngp/Config.in" in config
 assert (pkg / "Config.in").is_file() and (pkg / "rgos-mednafen-ngp.mk").is_file()
 for cfg in ("rgos_defconfig", "rgos_tsps_defconfig"):
     assert "BR2_PACKAGE_RGOS_MEDNAFEN_NGP=y" in (root / "config/buildroot" / cfg).read_text()
-for doc in ("ANBERNIC_RG35XX_H.md", "TRIMUI_SMART_PRO.md", "TRIMUI_SMART_PRO_S.md"):
-    text = (root / "distributions/RGOS/docs" / doc).read_text()
+for doc in ("ANBERNIC_RG35XX_H.md", "ANBERNIC_RG34XX_SP.md", "TRIMUI_SMART_PRO.md", "TRIMUI_SMART_PRO_S.md"):
+    text = (root / "distributions/RGOS/docs/devices" / doc).read_text()
     assert "roms/ngp/" in text and "roms/ngpc/" in text
 print("Neo Geo Pocket / Color Beetle NeoPop integration: ok")

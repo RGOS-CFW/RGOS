@@ -6,7 +6,7 @@ launcher = (ROOT / "distributions/RGOS/src/launcher/launcher.c").read_text()
 config = (ROOT / "projects/RGOS/buildroot/Config.in").read_text()
 defconfig = (ROOT / "config/buildroot/rgos_defconfig").read_text()
 build = (ROOT / "scripts/build.sh").read_text()
-docs = (ROOT / "distributions/RGOS/docs/TRIMUI_SMART_PRO.md").read_text()
+docs = (ROOT / "distributions/RGOS/docs/devices/TRIMUI_SMART_PRO.md").read_text()
 assert '{"Game Gear", "gamegear", "/lib/genesis_plus_gx_libretro.so", ".gg .bin .zip", "1.1111"}' in launcher
 assert 'rgos-genesis-plus-gx/Config.in' in config
 assert 'BR2_PACKAGE_RGOS_GENESIS_PLUS_GX=y' in defconfig

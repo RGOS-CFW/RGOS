@@ -12,7 +12,7 @@ assert "rgos-fake08/Config.in" in config
 assert (pkg / "Config.in").is_file() and (pkg / "rgos-fake08.mk").is_file()
 for cfg in ("rgos_defconfig", "rgos_tsps_defconfig"):
     assert "BR2_PACKAGE_RGOS_FAKE08=y" in (root / "config/buildroot" / cfg).read_text()
-for doc in (root / "distributions/RGOS/docs").glob("*.md"):
+for doc in (root / "distributions/RGOS/docs/devices").glob("*.md"):
     text = doc.read_text()
     if "PC Engine / TurboGrafx-16" in text:
         assert "roms/pico8/" in text

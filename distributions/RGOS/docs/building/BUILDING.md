@@ -6,6 +6,7 @@
 ./build.sh                                   # TrimUI Smart Pro (default)
 DEVICE=trimui-smart-pro-s ./build.sh         # TrimUI Smart Pro S
 DEVICE=anbernic-rg35xx-h ./build.sh          # Anbernic RG35XX H
+DEVICE=anbernic-rg34xx-sp ./build.sh         # Anbernic RG34XX-SP
 ```
 
 The result is `out/RG OS-<device>.img.gz`. Flash it with the steps on the

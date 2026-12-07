@@ -13,6 +13,11 @@ on:
         required: false
         type: boolean
         default: true
+      device_anbernic_rg34xx_sp:
+        description: "Build: Anbernic RG34XX-SP"
+        required: false
+        type: boolean
+        default: true
       device_trimui_smart_pro:
         description: "Build: TrimUI Smart Pro"
         required: false
@@ -86,6 +91,7 @@ jobs:
         id: matrix
         env:
           SEL_RG35XX_H: ${{ inputs.device_anbernic_rg35xx_h }}
+          SEL_RG34XX_SP: ${{ inputs.device_anbernic_rg34xx_sp }}
           SEL_TSP: ${{ inputs.device_trimui_smart_pro }}
           SEL_TSPS: ${{ inputs.device_trimui_smart_pro_s }}
         run: |
@@ -93,6 +99,9 @@ jobs:
           entries=()
           if [[ "$SEL_RG35XX_H" == "true" ]]; then
             entries+=('{"device":"anbernic-rg35xx-h","label":"Anbernic RG35XX H","knulli_soc":"h700","knulli_asset_device":"rg35xx-h","supports_kmods":true,"doc":"ANBERNIC_RG35XX_H.md"}')
+          fi
+          if [[ "$SEL_RG34XX_SP" == "true" ]]; then
+            entries+=('{"device":"anbernic-rg34xx-sp","label":"Anbernic RG34XX-SP","knulli_soc":"h700","knulli_asset_device":"rg34xx-sp","supports_kmods":true,"doc":"devices/ANBERNIC_RG34XX_SP.md"}')
           fi
           if [[ "$SEL_TSP" == "true" ]]; then
             entries+=('{"device":"trimui-smart-pro","label":"TrimUI Smart Pro","knulli_soc":"a133","knulli_asset_device":"trimui-smart-pro","supports_kmods":false,"doc":"TRIMUI_SMART_PRO.md"}')

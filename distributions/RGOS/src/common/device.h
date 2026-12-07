@@ -1,6 +1,10 @@
 /* device.h - per-device hardware profile for the launcher. build.sh picks one with
  *   -DRGOS_DEVICE_TSP    TrimUI Smart Pro   (Allwinner A133, TG5040)   - the default
  *   -DRGOS_DEVICE_TSPS   TrimUI Smart Pro S (Allwinner A523, TG5050)
+ *   -DRGOS_DEVICE_RG35XXH    Anbernic RG35XX H   (Allwinner H700)
+ *   -DRGOS_DEVICE_RG34XXSP   Anbernic RG34XX-SP (Allwinner H700, 720x480 clamshell with lid switch)
+ *
+ * RGOS_EVDEV_PAD is defined for every profile whose controls arrive through Linux evdev (no UART MCU).
  *
  * DEV_STICK_INV is a bitmask of the stick axes that are mirrored by default (bit 0 left X, 1 left Y, 2 right X,
  * 3 right Y). The MCU reports the sticks mirrored left/right (up/down is correct), so only the two X axes are
@@ -24,7 +28,24 @@
 
 #include <termios.h>
 
-#if defined(RGOS_DEVICE_RG35XXH)
+#if defined(RGOS_DEVICE_RG35XXH) || defined(RGOS_DEVICE_RG34XXSP) || defined(RGOS_DEVICE_TSPS)
+#define RGOS_EVDEV_PAD 1
+#endif
+
+#if defined(RGOS_DEVICE_RG34XXSP)
+
+#define DEV_NAME          "RG34XXSP"
+#define DEV_PADL          "rgosnopadl"  /* H700 controls arrive through Linux evdev, not UART MCUs */
+#define DEV_PADR          "rgosnopadr"
+#define DEV_PAD_BAUD      B19200
+#define DEV_PAD_BAUD_ALT  0
+#define DEV_PWR_GPIOS     { }
+#define DEV_FB_PORTRAIT   0                 /* 720x480 panel, native landscape */
+#define DEV_FB_ROT        0
+#define DEV_STICK_INV     0x5               /* unused for evdev axes; keeps UART override defaults consistent */
+#define DEV_PAYLOAD_PART  "boot-resource"
+
+#elif defined(RGOS_DEVICE_RG35XXH)
 
 #define DEV_NAME          "RG35XXH"
 #define DEV_PADL          "rgosnopadl"  /* H700 controls arrive through Linux evdev, not UART MCUs */

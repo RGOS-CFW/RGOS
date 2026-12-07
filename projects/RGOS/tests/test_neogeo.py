@@ -14,6 +14,6 @@ assert 'GEOLITH_URL=' in build and 'GEOLITH_SRC=' in build
 assert 'geolith_libretro.so' in build
 for cfg in ('rgos_defconfig', 'rgos_tsps_defconfig'):
     assert 'BR2_PACKAGE_RGOS_GEOLITH=y' in (root / 'config/buildroot' / cfg).read_text()
-for doc in ('ANBERNIC_RG35XX_H.md', 'TRIMUI_SMART_PRO.md', 'TRIMUI_SMART_PRO_S.md'):
-    assert 'Neo Geo (Geolith)' in (root / 'distributions/RGOS/docs' / doc).read_text()
+for doc in ('ANBERNIC_RG35XX_H.md', 'ANBERNIC_RG34XX_SP.md', 'TRIMUI_SMART_PRO.md', 'TRIMUI_SMART_PRO_S.md'):
+    assert 'Neo Geo (Geolith)' in (root / 'distributions/RGOS/docs/devices' / doc).read_text()
 print('Neo Geo Geolith integration: ok')

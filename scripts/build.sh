@@ -40,10 +40,11 @@
 # "RGOS", generated below) with a pinned Bootlin aarch64 glibc toolchain. The kernel is still
 # Knulli's vendor BSP kernel (Allwinner A133 needs the vendor tree, it is not in mainline/Buildroot).
 #
-# Devices: trimui-smart-pro (A133), trimui-smart-pro-s (A523/TG5050, dedicated Cortex-A55 profile), anbernic-rg35xx-h (H700); Knulli lists it
+# Devices: trimui-smart-pro (A133), trimui-smart-pro-s (A523/TG5050, dedicated Cortex-A55 profile), anbernic-rg35xx-h (H700), anbernic-rg34xx-sp (H700, 720x480 clamshell); Knulli lists it
 #          as an early release, see distributions/RGOS/docs/TRIMUI_SMART_PRO_S.md), plus the other A133/H700 names below.
 #          DEVICE=trimui-smart-pro-s ./build.sh
 #         DEVICE=anbernic-rg35xx-h ./build.sh
+#         DEVICE=anbernic-rg34xx-sp ./build.sh
 #
 # Usage:   ./build.sh
 # Needs:   curl git make python3 gzip + Buildroot's host requirements (needs internet, not root;
@@ -90,16 +91,17 @@ DEVICE="${DEVICE:-trimui-smart-pro}"
 if [[ -z "${KNULLI_SOC:-}" ]]; then
     case "$DEVICE" in
         trimui-smart-pro-s) KNULLI_SOC=t527 ;;     # Allwinner A523/T527 (sun55iw3), kernel 5.15
-        anbernic-rg35xx-h) KNULLI_SOC=h700 ;;
+        anbernic-rg35xx-h|anbernic-rg34xx-sp) KNULLI_SOC=h700 ;;
         trimui-smart-pro|trimui-brick|powkiddy-v90s|powkiddy-v20) KNULLI_SOC=a133 ;;
         *) KNULLI_SOC=h700 ;;
     esac
 fi
 KNULLI_TAG="${KNULLI_TAG:-20260511}"
 KNULLI_CODENAME="${KNULLI_CODENAME:-scarab}"
-# Knulli's RG35XX H asset omits the vendor prefix used by our RGOS DEVICE id.
+# Knulli's Anbernic assets omit the vendor prefix used by our RGOS DEVICE id.
 case "$DEVICE" in
     anbernic-rg35xx-h) KNULLI_DEVICE=rg35xx-h ;;
+    anbernic-rg34xx-sp) KNULLI_DEVICE=rg34xx-sp ;;
     *) KNULLI_DEVICE="$DEVICE" ;;
 esac
 KNULLI_DEVICE="${KNULLI_DEVICE:-$DEVICE}"
@@ -164,6 +166,10 @@ case "$DEVICE" in
         ;;
     anbernic-rg35xx-h)
         RGOS_DEVICE=rg35xxh; CON_TTY=ttyS0; PROFILE_MARK=rgosnopadl; PAYLOAD_PART=boot-resource
+        BUILDROOT_DEFCONFIG=rgos_defconfig
+        ;;
+    anbernic-rg34xx-sp)
+        RGOS_DEVICE=rg34xxsp; CON_TTY=ttyS0; PROFILE_MARK=rgosnopadl; PAYLOAD_PART=boot-resource
         BUILDROOT_DEFCONFIG=rgos_defconfig
         ;;
     *)
@@ -442,8 +448,8 @@ stage_rootfs() {
     cp "$T/opt/rgos/lib/fbalpha2012_cps1_libretro.so" "$T/opt/rgos/lib/fbalpha2012_cps2_libretro.so" "$T/opt/rgos/lib/fbalpha2012_cps3_libretro.so" "$T/opt/rgos/lib/fbneo_libretro.so" "$ROOTFS/lib/"
     cp "$T/opt/rgos/lib/mame_libretro.so" "$T/opt/rgos/lib/mame2003_plus_libretro.so" "$T/opt/rgos/lib/geolith_libretro.so" "$T/opt/rgos/lib/mednafen_ngp_libretro.so" "$T/opt/rgos/lib/mednafen_wswan_libretro.so" "$T/opt/rgos/lib/mednafen_pce_fast_libretro.so" "$T/opt/rgos/lib/fake08_libretro.so" "$T/opt/rgos/lib/pcsx_rearmed_libretro.so" "$ROOTFS/lib/"
     cp "$T/opt/rgos/etc/retroarch.cfg" "$ROOTFS/etc/retroarch.cfg"
-    if [[ "$RGOS_DEVICE" == rg35xxh ]]; then
-        # The RG35XX H uses Nintendo-labelled face buttons: A right, B bottom,
+    if [[ "$RGOS_DEVICE" == rg35xxh || "$RGOS_DEVICE" == rg34xxsp ]]; then
+        # The Anbernic H700 devices use Nintendo-labelled face buttons: A right, B bottom,
         # X top, Y left. Do not apply this override to either TrimUI target.
         cp "$ROOT/distributions/RGOS/src/retroarch/retroarch-rg35xxh.cfg" "$ROOTFS/etc/retroarch.cfg"
     fi
@@ -490,7 +496,7 @@ build_ramdisk() {
     fi
     python3 -I "$TOOLS/knulli_tool.py" kmods --knulli-dir "$KNULLI_DIR" --output "$rdx" "${kargs[@]}"
     cp "$BR_OUT/target/opt/rgos/init" "$WORK/init"
-    if [[ "$RGOS_DEVICE" == tsps || "$RGOS_DEVICE" == rg35xxh ]]; then RD_MAX="${RD_MAX:-48000000}"; else RD_MAX="${RD_MAX:-3850000}"; fi   # S: boot partition is sized to fit
+    if [[ "$RGOS_DEVICE" == tsps || "$RGOS_DEVICE" == rg35xxh || "$RGOS_DEVICE" == rg34xxsp ]]; then RD_MAX="${RD_MAX:-48000000}"; else RD_MAX="${RD_MAX:-3850000}"; fi   # S: boot partition is sized to fit
     python3 -I "$TOOLS/knulli_tool.py" cpio --init "$WORK/init" --extra "$rdx" --output "$RD_FILE"
     if (( $(stat -c %s "$RD_FILE") > RD_MAX )) && [[ -d "$rdx/lib/modules" ]]; then
         # the Smart Pro's boot partition is only 15 MiB: Knulli's modules must not push the boot.img out of it
@@ -558,6 +564,12 @@ device_notice() {
         cat >&2 <<'EOT'
 note: RG35XX H support uses the KNULLI H700 kernel/boot chain and Linux evdev input. It is an
       initial integration and must be validated on the target hardware (including the panel revision).
+EOT
+    elif [[ "$RGOS_DEVICE" == rg34xxsp ]]; then
+        cat >&2 <<'EOT'
+note: RG34XX-SP support uses the KNULLI H700 kernel/boot chain (knulli-h700-rg34xx-sp asset) and Linux
+      evdev input; closing the lid (SW_LID) suspends like the power key. It is an initial integration
+      and must be validated on the target hardware; see distributions/RGOS/docs/devices/ANBERNIC_RG34XX_SP.md.
 EOT
     elif [[ "$RGOS_DEVICE" == tsps ]]; then
         cat >&2 <<'EOT'
