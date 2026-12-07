@@ -58,3 +58,5 @@ A successful cross-build or image assembly is not proof of hardware compatibilit
 5. sleep, reboot and power-off behavior work correctly.
 
 Do not use the Smart Pro's `device.h` profile or its A133 Buildroot defconfig as a substitute for this target.
+
+Neo Geo (Geolith): place cartridge images in `roms/neogeo/` (`.neo`) or Neo Geo CD images (`.cue` / `.chd`) in the same folder. Geolith requires BIOS archives in `bios/`: `aes.zip` for AES, `neogeo.zip` for MVS, and `neocd.zip` plus `neocdz.zip` for Neo Geo CD. The core supports Neo Geo AES/MVS/CD/CDZ.

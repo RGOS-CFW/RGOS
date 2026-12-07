@@ -213,3 +213,5 @@ logs to `logs/` on SHARE, readable on a PC:
 Each log is rotated to `*.old` at 1 MiB. Before SHARE is mounted, the same events go to RAM only
 (`/tmp/launcher.log`, `/tmp/retroarch.log`). The Smart Pro S bring-up log (`tools/read_log.py`) includes
 `/tmp/launcher.log`. After a failed start or crash the launcher calls `sync()`, so the logs reach the card.
+
+Neo Geo (Geolith): place cartridge images in `roms/neogeo/` (`.neo`) or Neo Geo CD images (`.cue` / `.chd`) in the same folder. Geolith requires BIOS archives in `bios/`: `aes.zip` for AES, `neogeo.zip` for MVS, and `neocd.zip` plus `neocdz.zip` for Neo Geo CD. The core supports Neo Geo AES/MVS/CD/CDZ.

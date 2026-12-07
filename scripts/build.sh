@@ -140,6 +140,8 @@ MAME_REF="${MAME_REF:-master}"
 MAME_URL="${MAME_URL:-https://github.com/libretro/mame.git}"
 MAME2003PLUS_REF="${MAME2003PLUS_REF:-master}"
 MAME2003PLUS_URL="${MAME2003PLUS_URL:-https://github.com/libretro/mame2003-plus-libretro.git}"
+GEOLITH_REF="${GEOLITH_REF:-master}"
+GEOLITH_URL="${GEOLITH_URL:-https://github.com/libretro/geolith-libretro.git}"
 # Launcher hardware profile (distributions/RGOS/src/common/device.h) and the name the kernel gives the debug UART:
 # the A523 BSP calls its UARTs ttyAS<n>, the A133 BSP ttyS<n>.
 case "$DEVICE" in
@@ -188,6 +190,7 @@ CPS3_SRC="$WORK/cps3-src"
 FBNEO_SRC="$WORK/fbneo-src"
 MAME_SRC="$WORK/mame-src"
 MAME2003PLUS_SRC="$WORK/mame2003plus-src"
+GEOLITH_SRC="$WORK/geolith-src"
 
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -207,9 +210,9 @@ check_deps() {
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 fetch_sources() {
-    log "Fetching RetroArch ($RA_REF) and the cores (NES fceumm $FCEUMM_REF, Atari 2600 stella2014 $STELLA_REF, Atari 5200 a5200 $A5200_REF, Atari 7800 prosystem $PROSYSTEM_REF, Game Boy/Color gambatte $GAMBATTE_REF, Atari Lynx Handy $HANDY_REF, GBA mgba $MGBA_REF, Game Gear + Master System + Genesis Genesis Plus GX $GENESIS_PLUS_GX_REF, Capcom CPS1/2/3 fbalpha2012 $CPS1_REF/$CPS2_REF/$CPS3_REF, FinalBurn Neo $FBNEO_REF, MAME $MAME_REF, MAME 2003-Plus $MAME2003PLUS_REF)"
-    rm -rf "$RA_SRC" "$FCEUMM_SRC" "$STELLA_SRC" "$A5200_SRC" "$PROSYSTEM_SRC" "$GAMBATTE_SRC" "$HANDY_SRC" "$MGBA_SRC" "$GENESIS_PLUS_GX_SRC" "$CPS1_SRC" "$CPS2_SRC" "$CPS3_SRC" "$FBNEO_SRC" "$MAME_SRC" "$MAME2003PLUS_SRC"
-    mkdir -p "$RA_SRC" "$FCEUMM_SRC" "$STELLA_SRC" "$A5200_SRC" "$PROSYSTEM_SRC" "$GAMBATTE_SRC" "$HANDY_SRC" "$MGBA_SRC" "$GENESIS_PLUS_GX_SRC" "$CPS1_SRC" "$CPS2_SRC" "$CPS3_SRC" "$FBNEO_SRC" "$MAME_SRC" "$MAME2003PLUS_SRC"
+    log "Fetching RetroArch ($RA_REF) and the cores (NES fceumm $FCEUMM_REF, Atari 2600 stella2014 $STELLA_REF, Atari 5200 a5200 $A5200_REF, Atari 7800 prosystem $PROSYSTEM_REF, Game Boy/Color gambatte $GAMBATTE_REF, Atari Lynx Handy $HANDY_REF, GBA mgba $MGBA_REF, Game Gear + Master System + Genesis Genesis Plus GX $GENESIS_PLUS_GX_REF, Capcom CPS1/2/3 fbalpha2012 $CPS1_REF/$CPS2_REF/$CPS3_REF, FinalBurn Neo $FBNEO_REF, MAME $MAME_REF, MAME 2003-Plus $MAME2003PLUS_REF, Neo Geo Geolith $GEOLITH_REF)"
+    rm -rf "$RA_SRC" "$FCEUMM_SRC" "$STELLA_SRC" "$A5200_SRC" "$PROSYSTEM_SRC" "$GAMBATTE_SRC" "$HANDY_SRC" "$MGBA_SRC" "$GENESIS_PLUS_GX_SRC" "$CPS1_SRC" "$CPS2_SRC" "$CPS3_SRC" "$FBNEO_SRC" "$MAME_SRC" "$MAME2003PLUS_SRC" "$GEOLITH_SRC"
+    mkdir -p "$RA_SRC" "$FCEUMM_SRC" "$STELLA_SRC" "$A5200_SRC" "$PROSYSTEM_SRC" "$GAMBATTE_SRC" "$HANDY_SRC" "$MGBA_SRC" "$GENESIS_PLUS_GX_SRC" "$CPS1_SRC" "$CPS2_SRC" "$CPS3_SRC" "$FBNEO_SRC" "$MAME_SRC" "$MAME2003PLUS_SRC" "$GEOLITH_SRC"
     git -C "$RA_SRC" init -q
     git -C "$RA_SRC" fetch -q --depth 1 "$RA_URL" "$RA_REF"
     git -C "$RA_SRC" checkout -q FETCH_HEAD
@@ -294,6 +297,10 @@ fetch_sources() {
     git -C "$MAME2003PLUS_SRC" fetch -q --depth 1 "$MAME2003PLUS_URL" "$MAME2003PLUS_REF"
     git -C "$MAME2003PLUS_SRC" checkout -q FETCH_HEAD
     [[ -f "$MAME2003PLUS_SRC/Makefile" ]] || die "no Makefile in MAME 2003-Plus source ($MAME2003PLUS_URL @ $MAME2003PLUS_REF)"
+    git -C "$GEOLITH_SRC" init -q
+    git -C "$GEOLITH_SRC" fetch -q --depth 1 "$GEOLITH_URL" "$GEOLITH_REF"
+    git -C "$GEOLITH_SRC" checkout -q FETCH_HEAD
+    [[ -f "$GEOLITH_SRC/libretro/Makefile" ]] || die "no libretro/Makefile in Geolith source ($GEOLITH_URL @ $GEOLITH_REF)"
     mkdir -p "$GEN"
     python3 -I "$TOOLS/gen_upcase.py" "$GEN/upcase.h"
 }
@@ -330,12 +337,12 @@ build_buildroot() {
     export BR2_DL_DIR="${BR2_DL_DIR:-$WORK/dl}"
     local args=(-C "$BR_SRC" "O=$BR_OUT" "BR2_EXTERNAL=$EXT"
                 "RGOS_SRC=$ROOT/distributions/RGOS/src" "RGOS_GEN=$GEN" "RGOS_RA_SRC=$RA_SRC" "RGOS_FCEUMM_SRC=$FCEUMM_SRC" "RGOS_STELLA2014_SRC=$STELLA_SRC" "RGOS_A5200_SRC=$A5200_SRC" "RGOS_PROSYSTEM_SRC=$PROSYSTEM_SRC" "RGOS_GAMBATTE_SRC=$GAMBATTE_SRC" "RGOS_HANDY_SRC=$HANDY_SRC" "RGOS_MGBA_SRC=$MGBA_SRC" "RGOS_GENESIS_PLUS_GX_SRC=$GENESIS_PLUS_GX_SRC"
-                "RGOS_FBA_CPS1_SRC=$CPS1_SRC" "RGOS_FBA_CPS2_SRC=$CPS2_SRC" "RGOS_FBA_CPS3_SRC=$CPS3_SRC" "RGOS_FBNEO_SRC=$FBNEO_SRC" "RGOS_MAME_SRC=$MAME_SRC" "RGOS_MAME2003PLUS_SRC=$MAME2003PLUS_SRC"
+                "RGOS_FBA_CPS1_SRC=$CPS1_SRC" "RGOS_FBA_CPS2_SRC=$CPS2_SRC" "RGOS_FBA_CPS3_SRC=$CPS3_SRC" "RGOS_FBNEO_SRC=$FBNEO_SRC" "RGOS_MAME_SRC=$MAME_SRC" "RGOS_MAME2003PLUS_SRC=$MAME2003PLUS_SRC" "RGOS_GEOLITH_SRC=$GEOLITH_SRC"
                 "RGOS_DEFS=$RGOS_DEFS")
     make "${args[@]}" rgos_defconfig
     make "${args[@]}"
     local f
-    for f in opt/rgos/init opt/rgos/bin/rgos-launcher opt/rgos/bin/retroarch opt/rgos/lib/fceumm_libretro.so opt/rgos/lib/stella2014_libretro.so opt/rgos/lib/a5200_libretro.so opt/rgos/lib/prosystem_libretro.so opt/rgos/lib/gambatte_libretro.so opt/rgos/lib/handy_libretro.so opt/rgos/lib/mgba_libretro.so opt/rgos/lib/genesis_plus_gx_libretro.so opt/rgos/lib/fbalpha2012_cps1_libretro.so opt/rgos/lib/fbalpha2012_cps2_libretro.so opt/rgos/lib/fbalpha2012_cps3_libretro.so opt/rgos/lib/fbneo_libretro.so opt/rgos/lib/mame_libretro.so opt/rgos/lib/mame2003_plus_libretro.so opt/rgos/etc/retroarch.cfg; do
+    for f in opt/rgos/init opt/rgos/bin/rgos-launcher opt/rgos/bin/retroarch opt/rgos/lib/fceumm_libretro.so opt/rgos/lib/stella2014_libretro.so opt/rgos/lib/a5200_libretro.so opt/rgos/lib/prosystem_libretro.so opt/rgos/lib/gambatte_libretro.so opt/rgos/lib/handy_libretro.so opt/rgos/lib/mgba_libretro.so opt/rgos/lib/genesis_plus_gx_libretro.so opt/rgos/lib/fbalpha2012_cps1_libretro.so opt/rgos/lib/fbalpha2012_cps2_libretro.so opt/rgos/lib/fbalpha2012_cps3_libretro.so opt/rgos/lib/fbneo_libretro.so opt/rgos/lib/mame_libretro.so opt/rgos/lib/mame2003_plus_libretro.so opt/rgos/lib/geolith_libretro.so opt/rgos/etc/retroarch.cfg; do
         [[ -f "$BR_OUT/target/$f" ]] || die "Buildroot did not produce target/$f"
     done
     # the launcher must carry this device's profile: a silent fallback to another one would use the wrong
@@ -353,6 +360,7 @@ build_buildroot() {
     file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/genesis_plus_gx_libretro.so" || die "Genesis Plus GX core was not built for aarch64"
     file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/mame_libretro.so" || die "MAME core was not built for aarch64"
     file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/mame2003_plus_libretro.so" || die "MAME 2003-Plus core was not built for aarch64"
+    file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/geolith_libretro.so" || die "Geolith Neo Geo core was not built for aarch64"
     for f in fbalpha2012_cps1 fbalpha2012_cps2 fbalpha2012_cps3 fbneo; do
         file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/${f}_libretro.so" || die "$f core was not built for aarch64"
     done
@@ -377,7 +385,7 @@ stage_rootfs() {
     cp "$T/opt/rgos/lib/mgba_libretro.so" "$ROOTFS/lib/"
     cp "$T/opt/rgos/lib/genesis_plus_gx_libretro.so" "$ROOTFS/lib/"
     cp "$T/opt/rgos/lib/fbalpha2012_cps1_libretro.so" "$T/opt/rgos/lib/fbalpha2012_cps2_libretro.so" "$T/opt/rgos/lib/fbalpha2012_cps3_libretro.so" "$T/opt/rgos/lib/fbneo_libretro.so" "$ROOTFS/lib/"
-    cp "$T/opt/rgos/lib/mame_libretro.so" "$T/opt/rgos/lib/mame2003_plus_libretro.so" "$ROOTFS/lib/"
+    cp "$T/opt/rgos/lib/mame_libretro.so" "$T/opt/rgos/lib/mame2003_plus_libretro.so" "$T/opt/rgos/lib/geolith_libretro.so" "$ROOTFS/lib/"
     cp "$T/opt/rgos/etc/retroarch.cfg" "$ROOTFS/etc/retroarch.cfg"
     if [[ "$RGOS_DEVICE" == rg35xxh ]]; then
         # The RG35XX H uses Nintendo-labelled face buttons: A right, B bottom,
@@ -387,7 +395,7 @@ stage_rootfs() {
     # shared libraries: everything the binaries need (glibc only), plus the dynamic loader
     local need lib path
     need="$(readelf -d "$ROOTFS/bin/retroarch" "$ROOTFS/lib/fceumm_libretro.so" "$ROOTFS/lib/stella2014_libretro.so" "$ROOTFS/lib/a5200_libretro.so" "$ROOTFS/lib/prosystem_libretro.so" "$ROOTFS/lib/gambatte_libretro.so" "$ROOTFS/lib/mgba_libretro.so" "$ROOTFS/lib/genesis_plus_gx_libretro.so" \
-            "$ROOTFS/lib/fbalpha2012_cps1_libretro.so" "$ROOTFS/lib/fbalpha2012_cps2_libretro.so" "$ROOTFS/lib/fbalpha2012_cps3_libretro.so" "$ROOTFS/lib/fbneo_libretro.so" "$ROOTFS/lib/mame_libretro.so" "$ROOTFS/lib/mame2003_plus_libretro.so" |
+            "$ROOTFS/lib/fbalpha2012_cps1_libretro.so" "$ROOTFS/lib/fbalpha2012_cps2_libretro.so" "$ROOTFS/lib/fbalpha2012_cps3_libretro.so" "$ROOTFS/lib/fbneo_libretro.so" "$ROOTFS/lib/mame_libretro.so" "$ROOTFS/lib/mame2003_plus_libretro.so" "$ROOTFS/lib/geolith_libretro.so" |
             sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | sort -u)"
     need="$need"$'\n'"ld-linux-aarch64.so.1"$'\n'"libgcc_s.so.1"
     # stage each library and (recursively) the libraries it needs

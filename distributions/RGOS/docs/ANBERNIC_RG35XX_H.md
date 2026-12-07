@@ -42,3 +42,5 @@ branch to a card containing data you need to keep.
 Official hardware specifications: https://anbernic.com/products/rg35xx-h
 KNULLI device/kernel information: https://knulli.org/devices/anbernic/rg35xx-h/
 KNULLI H700 firmware layout background: https://knulli.org/guides/firmware-extraction/h700-firmware-extract/
+
+Neo Geo (Geolith): place cartridge images in `roms/neogeo/` (`.neo`) or Neo Geo CD images (`.cue` / `.chd`) in the same folder. Geolith requires BIOS archives in `bios/`: `aes.zip` for AES, `neogeo.zip` for MVS, and `neocd.zip` plus `neocdz.zip` for Neo Geo CD. The core supports Neo Geo AES/MVS/CD/CDZ.
