@@ -266,7 +266,9 @@ write_buildroot_external() {
     cp -r "$ROOT/br2-external" "$EXT"
     # Buildroot may not propagate command-line make variables into package recipes.
     # Generate a profile header in the external tree and force-include it at compile time.
-    printf '#define %s 1\\n' "$RGOS_DEFS" > "$EXT/device_profile.h"
+    # RGOS_DEFS is a compiler flag (-DNAME), while this file needs a bare macro name.
+    # Use a real newline so the generated header is valid C preprocessing input.
+    printf '#define %s 1\n' "${RGOS_DEFS#-D}" > "$EXT/device_profile.h"
 }
 
 build_buildroot() {
