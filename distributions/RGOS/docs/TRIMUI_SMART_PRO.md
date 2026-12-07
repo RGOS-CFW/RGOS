@@ -79,7 +79,7 @@ Knulli's A133 layout.
 The debug UART also works as a keyboard: `a`/`d` or arrows = left/right, Enter or Space = A,
 `b`, `q` or Backspace = B.
 
-## Hardware profile (`src/common/device.h`)
+## Hardware profile (`distributions/RGOS/src/common/device.h`)
 
 | Item | Value |
 |---|---|
@@ -96,7 +96,7 @@ Each pad MCU streams 8-byte frames `FF ?? BTN xH xL yH yL FE`.
 * Right MCU: bit 4 A, bit 5 B, bit 2 X, bit 3 Y, bit 6 SELECT, bit 7 START, bit 0 R1, bit 1 R2.
 
 While a game runs, the pad state is mirrored into a uinput gamepad so RetroArch sees an
-ordinary controller (RetroArch config: `src/retroarch/retroarch.cfg`).
+ordinary controller (RetroArch config: `distributions/RGOS/src/retroarch/retroarch.cfg`).
 
 ## Kernel command line overrides
 
@@ -180,13 +180,13 @@ launcher also logs its serial status about once a second on the debug UART.
 ## Tests (host only, no hardware)
 
 ```
-tests/run.sh
+projects/RGOS/tests/run.sh
 ```
 
 Runs the device-profile tests for both devices (command-line parsing, port mapping, GPIO list
 parsing, display geometry, baud fallback, clock), the input self-test, the RetroArch video
-driver tests. `tests/test_knulli_tool.py` (the Knulli image fetch/assemble tool) is run
-separately with `python3 tests/test_knulli_tool.py`. They check the logic, not the hardware
+driver tests. `projects/RGOS/tests/test_knulli_tool.py` (the Knulli image fetch/assemble tool) is run
+separately with `python3 projects/RGOS/tests/test_knulli_tool.py`. They check the logic, not the hardware
 values in the table above.
 
 ## Analog sticks

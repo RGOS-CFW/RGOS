@@ -1,10 +1,10 @@
 /* Host tests for the device-profile logic in launcher.c: kernel cmdline overrides, the baud
  * fallback (on a real pty) and the framebuffer geometry probe.
- *   gcc [-DRGOS_DEVICE_TSPS] -Isrc/common -o /tmp/t tests/test_device.c -lm && /tmp/t
+ *   gcc [-DRGOS_DEVICE_TSPS] -Idistributions/RGOS/src/common -o /tmp/t projects/RGOS/tests/test_device.c -lm && /tmp/t
  * launcher.c is included so its static functions can be called; its main() is renamed. */
 #define _GNU_SOURCE
 #define main launcher_main
-#include "../src/launcher/launcher.c"
+#include "../../../distributions/RGOS/src/launcher/launcher.c"
 #undef main
 
 static int bad;

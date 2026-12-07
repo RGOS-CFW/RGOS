@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Host test for src/init/share.c (first-boot SHARE partition) on synthetic card images.
+"""Host test for distributions/RGOS/src/init/share.c (first-boot SHARE partition) on synthetic card images.
 Covers the Smart Pro S layout (boot-resource, env, boot, ramdisk, userdata), the Smart Pro (A133) layout,
 running twice, and layouts it must refuse."""
 import os, struct, subprocess, sys, tempfile, zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.join(HERE, "..")
+ROOT = os.path.abspath(os.path.join(HERE, "../../.."))
 MIB = 1 << 20
 SEC = 512
 EBD = bytes([0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7])
@@ -99,7 +99,7 @@ def main():
     subprocess.check_call([sys.executable, os.path.join(ROOT, "tools", "gen_upcase.py"), f"{d}/upcase.h"])
     bin_ = f"{d}/share_t"
     subprocess.check_call(["gcc", "-Wall", "-Wextra", "-DSHARE_TEST", f"-I{d}", "-o", bin_,
-                           os.path.join(ROOT, "src", "init", "share.c")])
+                           os.path.join(ROOT, "distributions", "RGOS", "src", "init", "share.c")])
     fails = 0
 
     def check(ok, msg):

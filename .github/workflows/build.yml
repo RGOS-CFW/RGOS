@@ -108,7 +108,7 @@ jobs:
           restore-keys: buildroot-dl-
 
       - name: Build
-        run: bash ./build.sh
+        run: bash ./scripts/build.sh
 
       - name: Upload image
         uses: actions/upload-artifact@v4

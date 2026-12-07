@@ -3,7 +3,8 @@
 boot/ramdisk grow when the ramdisk carries modules."""
 import gzip, lzma, os, struct, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
-TOOL = os.path.join(HERE, "..", "tools", "knulli_tool.py")
+ROOT = os.path.abspath(os.path.join(HERE, "../../.."))
+TOOL = os.path.join(ROOT, "tools", "knulli_tool.py")
 sys.path.insert(0, os.path.dirname(TOOL))
 import knulli_tool as kt
 MIB = 1 << 20

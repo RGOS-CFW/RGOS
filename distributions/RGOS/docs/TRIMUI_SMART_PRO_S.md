@@ -16,9 +16,9 @@ best guesses built from public sources. This page lists every guess, how it fail
 | Area | Change |
 |---|---|
 | `build.sh`, CI | new device `trimui-smart-pro-s` → SoC token `t527`; kernel console `ttyAS0` (the A523 BSP names UARTs `ttyAS<n>`); the launcher is compiled with `-DRGOS_DEVICE_TSPS`, and the build fails if that define did not reach the compiler |
-| `src/common/device.h` | per-device hardware profile (pad ports, baud, power GPIOs, framebuffer mode) |
-| `src/launcher/launcher.c` | profile-driven pad ports/baud/GPIOs; baud fallback; display geometry probe; `rgos.*` kernel cmdline overrides; one extra diagnostics line |
-| `src/retroarch/rgos_gfx.c` | takes the panel geometry from the launcher (`RGOS_FB`); rotation 180/270 added |
+| `distributions/RGOS/src/common/device.h` | per-device hardware profile (pad ports, baud, power GPIOs, framebuffer mode) |
+| `distributions/RGOS/src/launcher/launcher.c` | profile-driven pad ports/baud/GPIOs; baud fallback; display geometry probe; `rgos.*` kernel cmdline overrides; one extra diagnostics line |
+| `distributions/RGOS/src/retroarch/rgos_gfx.c` | takes the panel geometry from the launcher (`RGOS_FB`); rotation 180/270 added |
 
 The Smart Pro (A133) profile is the default and behaves exactly as before; the tests check that.
 
@@ -127,7 +127,7 @@ CMDLINE="console=ttyAS0,115200 console=tty0 loglevel=4 panic=0 rdinit=/init rgos
   ~5.4 GiB long, so the fetch step takes a while (it is only read, never stored). The assembled image is compacted:
   the partitions are laid back to back with RG OS-sized partitions (names, types and order kept, new primary +
   backup GPT), so the S image is ~100 MB like the Smart Pro's instead of ~5.4 GB.
-  It still refuses AOSP v1–v4 boot headers, and `tests/test_knulli_tool.py` checks both layouts on synthetic images.
+  It still refuses AOSP v1–v4 boot headers, and `projects/RGOS/tests/test_knulli_tool.py` checks both layouts on synthetic images.
   The printed partition table is what is needed to adapt it further.
 * **`no 'boot-resource' partition`**: the RetroArch payload is parked in that partition; the S table may name it differently.
 * **Games screen says `SHARE PARTITION NOT MOUNTED`**: first-boot setup (`share.c`) only touches a GPT it knows:
@@ -140,7 +140,7 @@ CMDLINE="console=ttyAS0,115200 console=tty0 loglevel=4 panic=0 rdinit=/init rgos
 ## Tests (host only, no hardware)
 
 ```
-tests/run.sh
+projects/RGOS/tests/run.sh
 ```
 
 * device profile logic for both devices: cmdline parsing and validation, port/role mapping, GPIO list parsing,

@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Host tests (no hardware, no Buildroot): launcher device profiles + the RetroArch fb driver.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../../.."
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 rc=0
 for prof in "" "-DRGOS_DEVICE_TSPS" "-DRGOS_DEVICE_RG35XXH"; do
     echo "== launcher: profile ${prof:--DRGOS_DEVICE_TSP} =="
-    gcc -Wall -Wextra -Wno-unused-parameter $prof -Isrc/common -o "$T/dev" tests/test_device.c -lm
+    gcc -Wall -Wextra -Wno-unused-parameter $prof -Idistributions/RGOS/src/common -o "$T/dev" projects/RGOS/tests/test_device.c -lm
     "$T/dev" || rc=1
 done
 echo "== launcher: original input selftest =="
-gcc -DRGOS_SELFTEST -Wall -Isrc/common -o "$T/self" src/launcher/launcher.c -lm 2>/dev/null
+gcc -DRGOS_SELFTEST -Wall -Idistributions/RGOS/src/common -o "$T/self" distributions/RGOS/src/launcher/launcher.c -lm 2>/dev/null
 "$T/self" input >/dev/null && echo "ok" || rc=1
 echo "== launcher: quit effect (static + CRT switch-off) keeps the panel layout, all rotations =="
 for r in 0 90 180 270; do
@@ -24,17 +24,17 @@ mkdir -p "$T/cfg"
 if "$T/self" lists "$T/cfg" >"$T/lists.out"; then echo "ok"; else cat "$T/lists.out"; rc=1; fi
 echo "== rgos_gfx.c: rotation + RGOS_FB =="
 mkdir -p "$T/gfx/drivers"
-cp tests/stubs/*.h "$T/"; cp -r tests/stubs/gfx/video_driver.h "$T/gfx/"; cp src/retroarch/rgos_gfx.c "$T/gfx/drivers/"
-gcc -Wall -I"$T" -o "$T/gfx_t" "$T/gfx/drivers/rgos_gfx.c" tests/test_gfx.c \
+cp projects/RGOS/tests/stubs/*.h "$T/"; cp -r projects/RGOS/tests/stubs/gfx/video_driver.h "$T/gfx/"; cp distributions/RGOS/src/retroarch/rgos_gfx.c "$T/gfx/drivers/"
+gcc -Wall -I"$T" -o "$T/gfx_t" "$T/gfx/drivers/rgos_gfx.c" projects/RGOS/tests/test_gfx.c \
     -Wl,--wrap=open,--wrap=close,--wrap=mmap,--wrap=ioctl -w 2>&1 | head -20
 "$T/gfx_t" || rc=1
 echo "== share.c: first-boot SHARE partition (S + A133 layouts) =="
-python3 tests/test_share.py | tail -4 || rc=1
-python3 tests/test_share.py >/dev/null || rc=1
-python3 tests/test_gamegear.py || rc=1
-python3 tests/test_genesis.py || rc=1
-python3 tests/test_mastersystem.py || rc=1
+python3 projects/RGOS/tests/test_share.py | tail -4 || rc=1
+python3 projects/RGOS/tests/test_share.py >/dev/null || rc=1
+python3 projects/RGOS/tests/test_gamegear.py || rc=1
+python3 projects/RGOS/tests/test_genesis.py || rc=1
+python3 projects/RGOS/tests/test_mastersystem.py || rc=1
 echo "== kernel modules (KMODS_DIR) + compact layout =="
-python3 tests/test_kmods.py >/dev/null && echo ok || rc=1
+python3 projects/RGOS/tests/test_kmods.py >/dev/null && echo ok || rc=1
 exit $rc
 

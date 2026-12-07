@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Generate src/launcher/tzdata.h: every IANA zone of zone.tab with its current POSIX TZ rule.
+"""Generate distributions/RGOS/src/launcher/tzdata.h: every IANA zone of zone.tab with its current POSIX TZ rule.
 
 The launcher is static and has no zoneinfo files, but glibc understands POSIX TZ strings
 (e.g. AST4ADT,M3.2.0,M11.1.0) on their own. Each compiled TZif file ends with exactly such a string
 (its footer); this script copies it, so the table follows the tzdata release it is run against.
 
-    python3 tools/gen_tz.py [--zoneinfo /usr/share/zoneinfo] [--output src/launcher/tzdata.h]
+    python3 tools/gen_tz.py [--zoneinfo /usr/share/zoneinfo] [--output distributions/RGOS/src/launcher/tzdata.h]
 
 The result is committed; building RG OS does not need tzdata."""
 import argparse, os, re, sys

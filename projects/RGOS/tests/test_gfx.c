@@ -1,6 +1,6 @@
-/* Host test for src/retroarch/rgos_gfx.c: renders a frame into a fake framebuffer for every
+/* Host test for distributions/RGOS/src/retroarch/rgos_gfx.c: renders a frame into a fake framebuffer for every
  * rotation and compares each pixel with the launcher's logical->physical mapping (lput).
- *   build: see tests/run.sh */
+ *   build: see projects/RGOS/tests/run.sh */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>

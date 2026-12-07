@@ -1886,7 +1886,7 @@ static int run_input_tests(void)
     return bad;
 }
 
-/* favorites / history logic against a scratch directory (tests/run.sh passes one) */
+/* favorites / history logic against a scratch directory (projects/RGOS/tests/run.sh passes one) */
 static int run_list_tests(const char *dir)
 {
     int bad = 0;

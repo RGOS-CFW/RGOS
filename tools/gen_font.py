@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Generate src/launcher/font.h: anti-aliased UI text for the launcher (committed, like tzdata.h).
+"""Generate distributions/RGOS/src/launcher/font.h: anti-aliased UI text for the launcher (committed, like tzdata.h).
 
 Renders Inter (SIL Open Font License 1.1, https://rsms.me/inter/) at the pixel sizes the launcher
 uses and stores every glyph as a bounding-box-cropped 8-bit coverage bitmap. The launcher blends
 these over a known background colour, so no font engine is needed on the device.
 
-    python3 tools/gen_font.py [fontdir] > src/launcher/font.h
+    python3 tools/gen_font.py [fontdir] > distributions/RGOS/src/launcher/font.h
 
 fontdir defaults to /usr/share/fonts/opentype/inter (fonts-inter on Debian/Ubuntu).
 """

@@ -777,7 +777,7 @@ def cmd_kmods(a):
         print("kernel modules : none found in Knulli's ramdisks (the display driver may live in its root file system)")
         print("warning: NO kernel modules in the RG OS ramdisk. If the Smart Pro S shows a grey/black screen, the display\n"
               "         driver is probably a module in Knulli's root file system. Extract /lib/modules from it with\n"
-              "         tools/grab_kmods.sh and rebuild with KMODS_DIR=<that directory> (see docs/TRIMUI_SMART_PRO_S.md).",
+              "         tools/grab_kmods.sh and rebuild with KMODS_DIR=<that directory> (see distributions/RGOS/docs/TRIMUI_SMART_PRO_S.md).",
               file=sys.stderr)
         return
     if extra_names:

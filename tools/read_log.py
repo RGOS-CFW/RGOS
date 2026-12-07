@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Print the RG OS boot log that the Smart Pro S build stores on the card (src/init/bootlog.c).
+r"""Print the RG OS boot log that the Smart Pro S build stores on the card (distributions/RGOS/src/init/bootlog.c).
 
     python3 tools/read_log.py \\.\PhysicalDrive2        (Windows, run as administrator; see Disk Management)
     sudo python3 tools/read_log.py /dev/sdX             (Linux)
