@@ -1,0 +1,5 @@
+config BR2_PACKAGE_RGOS_PCSX_REARMED
+	bool "rgos-pcsx-rearmed"
+	select BR2_PACKAGE_ZLIB
+	help
+	  PCSX-ReARMed libretro core for Sony PlayStation (PS1).

@@ -831,6 +831,7 @@ static const struct sysdef SYSTEMS[] = {
     {"Neo Geo Pocket Color", "ngpc", "/lib/mednafen_ngp_libretro.so", ".ngp .ngc .zip .7z", "1.0526"},
     {"PC Engine", "pce", "/lib/mednafen_pce_fast_libretro.so", ".pce .cue .ccd .chd .iso .img .bin", "1.3333"},
     {"PICO-8", "pico8", "/lib/fake08_libretro.so", ".p8 .png", "1.0"},
+    {"PlayStation", "psx", "/lib/pcsx_rearmed_libretro.so", ".cue .chd .pbp .iso .bin .img .mdf .toc .cbn .ccd .m3u .exe", "1.3333"},
 };
 #define NSYS ((int)(sizeof SYSTEMS / sizeof SYSTEMS[0]))
 #define SHARE_MNT "/share"
