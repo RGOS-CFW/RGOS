@@ -11,9 +11,11 @@ build = (ROOT / "scripts/build.sh").read_text()
 
 assert '{"Super Nintendo", "snes", "/lib/snes9x_libretro.so", ".sfc .smc .swc .fig .bs .zip", "1.3333"}' in launcher
 assert "Snes9x libretro core" in config
-assert "Makefile.libretro" in package and "snes9x_libretro.so" in package
+assert "$(MAKE) -C $(@D)/libretro" in package and "$(@D)/libretro/snes9x_libretro.so" in package
 assert "rgos-snes9x/Config.in" in external
 assert "SNES9X_URL" in build and "SNES9X_SRC" in build
+assert "https://github.com/snes9xgit/snes9x.git" in build
+assert "libretro/Makefile" in build
 assert "snes9x_libretro.so" in build
 for defconfig in ("rgos_defconfig", "rgos_tsps_defconfig"):
     text = (ROOT / "config/buildroot" / defconfig).read_text()

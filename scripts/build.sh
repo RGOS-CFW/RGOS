@@ -43,7 +43,7 @@
 # Devices: trimui-smart-pro (A133), trimui-smart-pro-s (A523/TG5050, dedicated Cortex-A55 profile), anbernic-rg35xx-h (H700); Knulli lists it
 #          as an early release, see distributions/RGOS/docs/TRIMUI_SMART_PRO_S.md), plus the other A133/H700 names below.
 #          DEVICE=trimui-smart-pro-s ./build.sh
-          DEVICE=anbernic-rg35xx-h ./build.sh
+#         DEVICE=anbernic-rg35xx-h ./build.sh
 #
 # Usage:   ./build.sh
 # Needs:   curl git make python3 gzip + Buildroot's host requirements (needs internet, not root;
@@ -129,7 +129,7 @@ MGBA_URL="${MGBA_URL:-https://github.com/libretro/mgba.git}"
 GENESIS_PLUS_GX_REF="${GENESIS_PLUS_GX_REF:-master}"
 GENESIS_PLUS_GX_URL="${GENESIS_PLUS_GX_URL:-https://github.com/ekeeke/Genesis-Plus-GX.git}"
 SNES9X_REF="${SNES9X_REF:-master}"
-SNES9X_URL="${SNES9X_URL:-https://github.com/libretro/snes9x.git}"
+SNES9X_URL="${SNES9X_URL:-https://github.com/snes9xgit/snes9x.git}"
 # Capcom CP System arcade cores (FBA 2012 based: one small core per board, ROM sets are FBA 0.2.97.29 era)
 CPS1_REF="${CPS1_REF:-master}"
 CPS1_URL="${CPS1_URL:-https://github.com/libretro/fbalpha2012_cps1.git}"
@@ -291,9 +291,9 @@ fetch_sources() {
     git -C "$SNES9X_SRC" init -q
     git -C "$SNES9X_SRC" fetch -q --depth 1 "$SNES9X_URL" "$SNES9X_REF"
     git -C "$SNES9X_SRC" checkout -q FETCH_HEAD
-    [[ -f "$SNES9X_SRC/Makefile.libretro" ]] || die "no Makefile.libretro in Snes9x source ($SNES9X_URL @ $SNES9X_REF)"
+    [[ -f "$SNES9X_SRC/libretro/Makefile" ]] || die "no libretro/Makefile in Snes9x source ($SNES9X_URL @ $SNES9X_REF)"
     sed -i -e 's/-O[3s]\b/-O2 -ffunction-sections -fdata-sections/g' \
-           -e 's/-Wl,--\?no-undefined/& -Wl,--gc-sections/' "$SNES9X_SRC/Makefile.libretro"
+           -e 's/-Wl,--\?no-undefined/& -Wl,--gc-sections/' "$SNES9X_SRC/libretro/Makefile"
     # Capcom CPS1/2/3: the fbalpha2012 repos keep the sources in svn-current/trunk (makefile.libretro).
     # CPSn_SRC ends up pointing at the directory that holds makefile.libretro, wherever the repo puts it.
     local n url ref dir mk
