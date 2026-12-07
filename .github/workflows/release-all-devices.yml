@@ -1,0 +1,295 @@
+name: RGOS - Build All Devices and Publish Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag (YYYYMMDD). Leave blank to use the workflow start date."
+        required: false
+        type: string
+        default: ""
+      boot_fs:
+        description: "Boot partition layout used for all devices"
+        required: true
+        type: choice
+        default: raw
+        options:
+          - raw
+          - fat
+      boot_mmc:
+        description: "U-Boot MMC device number (used with boot_fs=fat)"
+        required: true
+        type: choice
+        default: "0"
+        options:
+          - "0"
+          - "1"
+          - "2"
+      knulli_tag:
+        description: "KNULLI release tag used for vendor boot files"
+        required: true
+        type: string
+        default: "20260511"
+      knulli_codename:
+        description: "KNULLI release codename"
+        required: true
+        type: string
+        default: scarab
+      buildroot_version:
+        description: "Buildroot release used to build the userland"
+        required: true
+        type: string
+        default: "2025.02"
+      kmods:
+        description: "Attempt to include KNULLI kernel modules where supported"
+        required: true
+        type: choice
+        default: "yes"
+        options:
+          - "yes"
+          - "no"
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: rgos-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.label }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - device: anbernic-rg35xx-h
+            label: Anbernic RG35XX H
+            knulli_soc: h700
+            knulli_asset_device: rg35xx-h
+            supports_kmods: true
+          - device: trimui-smart-pro
+            label: TrimUI Smart Pro
+            knulli_soc: a133
+            knulli_asset_device: trimui-smart-pro
+            supports_kmods: false
+          - device: trimui-smart-pro-s
+            label: TrimUI Smart Pro S
+            knulli_soc: t527
+            knulli_asset_device: trimui-smart-pro-s
+            supports_kmods: true
+    env:
+      DEVICE: ${{ matrix.device }}
+      BOOT_FS: ${{ inputs.boot_fs || 'raw' }}
+      BOOT_MMC: ${{ inputs.boot_mmc || '0' }}
+      KNULLI_TAG: ${{ inputs.knulli_tag || '20260511' }}
+      KNULLI_CODENAME: ${{ inputs.knulli_codename || 'scarab' }}
+      BUILDROOT_VERSION: ${{ inputs.buildroot_version || '2025.02' }}
+      RUN_STARTED_AT: ${{ github.run_started_at }}
+      REQUESTED_RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - name: Check out RGOS
+        uses: actions/checkout@v4
+
+      - name: Determine release tag
+        id: release
+        run: |
+          set -euo pipefail
+          if [[ -n "$REQUESTED_RELEASE_TAG" ]]; then
+            tag="$REQUESTED_RELEASE_TAG"
+          else
+            tag="$(date -u -d "$RUN_STARTED_AT" +%Y%m%d)"
+          fi
+          if [[ ! "$tag" =~ ^[0-9]{8}([.-][A-Za-z0-9._-]+)?$ ]]; then
+            echo "Invalid release tag '$tag'. Use YYYYMMDD or YYYYMMDD-suffix." >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Install Buildroot host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential patch perl rsync wget cpio unzip bc file \
+            xz-utils python3 git curl squashfs-tools gzip
+
+      - name: Grab KNULLI kernel modules
+        if: matrix.supports_kmods && inputs.kmods != 'no'
+        continue-on-error: true
+        env:
+          KNULLI_SOC: ${{ matrix.knulli_soc }}
+          KNULLI_ASSET_DEVICE: ${{ matrix.knulli_asset_device }}
+        run: |
+          set -euo pipefail
+          image="$RUNNER_TEMP/knulli.img"
+          compressed="$RUNNER_TEMP/knulli.img.gz"
+          trap 'rm -f "$image" "$compressed"' EXIT
+          url="https://github.com/knulli-cfw/knulli-linux/releases/download/${KNULLI_TAG}/knulli-${KNULLI_SOC}-${KNULLI_ASSET_DEVICE}-${KNULLI_CODENAME}-${KNULLI_TAG}.img.gz"
+          echo "Downloading optional kernel-module source: $url"
+          df -h / | tail -1
+          python3 -I tools/knulli_tool.py download --url "$url" --output "$compressed"
+          gzip -dc "$compressed" > "$image"
+          sudo DEBUG=1 bash tools/grab_kmods.sh "$image" "$PWD/kmods"
+          sudo chown -R "$(id -u):$(id -g)" kmods
+          echo "KMODS_DIR=$PWD/kmods" >> "$GITHUB_ENV"
+
+      - name: Cache Buildroot downloads
+        uses: actions/cache@v4
+        with:
+          path: work/dl
+          key: buildroot-dl-${{ env.BUILDROOT_VERSION }}-${{ hashFiles('build.sh', 'scripts/build.sh') }}
+          restore-keys: |
+            buildroot-dl-${{ env.BUILDROOT_VERSION }}-
+            buildroot-dl-
+
+      - name: Build firmware image
+        run: bash ./scripts/build.sh
+
+      - name: Prepare release asset
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          source_image="$(find out -maxdepth 1 -type f -name 'RG OS-*.img.gz' -print -quit)"
+          if [[ -z "$source_image" ]]; then
+            echo "Build completed but no compressed disk image was produced in out/." >&2
+            find out -maxdepth 1 -type f -ls || true
+            exit 1
+          fi
+          asset="RGOS-${DEVICE}-${RELEASE_TAG}.img.gz"
+          cp "$source_image" "release-assets/$asset"
+          printf 'Prepared %s (%s)\n' "$asset" "$(du -h "release-assets/$asset" | cut -f1)"
+
+      - name: Upload device image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rgos-image-${{ matrix.device }}
+          path: release-assets/*.img.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  release:
+    name: Publish combined GitHub Release
+    runs-on: ubuntu-24.04
+    needs: build
+    if: needs.build.result == 'success'
+    permissions:
+      contents: write
+    steps:
+      - name: Check out release metadata
+        uses: actions/checkout@v4
+
+      - name: Download all device images
+        uses: actions/download-artifact@v4
+        with:
+          pattern: rgos-image-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Prepare checksums and release notes
+        id: metadata
+        env:
+          RUN_STARTED_AT: ${{ github.run_started_at }}
+          REQUESTED_RELEASE_TAG: ${{ inputs.release_tag }}
+          BOOT_FS: ${{ inputs.boot_fs || 'raw' }}
+          BOOT_MMC: ${{ inputs.boot_mmc || '0' }}
+          KNULLI_TAG: ${{ inputs.knulli_tag || '20260511' }}
+          BUILDROOT_VERSION: ${{ inputs.buildroot_version || '2025.02' }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$REQUESTED_RELEASE_TAG" ]]; then
+            tag="$REQUESTED_RELEASE_TAG"
+          else
+            tag="$(date -u -d "$RUN_STARTED_AT" +%Y%m%d)"
+          fi
+          test -n "$(find release-assets -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
+          (cd release-assets && sha256sum -- *.img.gz > SHA256SUMS)
+          cat > RELEASE_NOTES.md <<EOF
+          <img src="https://raw.githubusercontent.com/RGOS-CFW/RGOS/main/projects/RGOS/logos/rgos-logo.png" width=192>
+
+          ---
+
+          # RG OS ${tag}
+
+          RG OS is an open source Linux emulation distribution for retro handhelds built on Buildroot using the Knulli Linux kernel and Device Trees and developed by a small community of enthusiasts. Our goal is to produce an operating system that has the features and capabilities that we need, and to have fun as we develop it.
+
+          ## Installation Package Downloads
+
+          | Device/Platform | Download Package | Documentation |
+          |---|---|---|
+          | Anbernic RG35XX H | [RGOS-anbernic-rg35xx-h-${tag}.img.gz](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/RGOS-anbernic-rg35xx-h-${tag}.img.gz) | [documentation](https://github.com/${GITHUB_REPOSITORY}/blob/main/distributions/RGOS/docs/ANBERNIC_RG35XX_H.md) |
+          | TrimUI Smart Pro | [RGOS-trimui-smart-pro-${tag}.img.gz](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/RGOS-trimui-smart-pro-${tag}.img.gz) | [documentation](https://github.com/${GITHUB_REPOSITORY}/blob/main/distributions/RGOS/docs/TRIMUI_SMART_PRO.md) |
+          | TrimUI Smart Pro S | [RGOS-trimui-smart-pro-s-${tag}.img.gz](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/RGOS-trimui-smart-pro-s-${tag}.img.gz) | [documentation](https://github.com/${GITHUB_REPOSITORY}/blob/main/distributions/RGOS/docs/TRIMUI_SMART_PRO_S.md) |
+
+          ## Installation
+
+          1. Download the image for your exact device.
+          2. Decompress the downloaded .img.gz file.
+          3. Write the resulting disk image to a microSD card using an image-writing application.
+          4. Insert the card into the handheld and boot it.
+
+          **Important:** Use only the image built for your device. Writing an image to a card erases the card's existing contents. Back up important files first.
+
+          ## Build information
+
+          - Release: ${tag}
+          - Source commit: ${GITHUB_SHA}
+          - Boot layout: ${BOOT_FS}
+          - Boot MMC device: ${BOOT_MMC}
+          - KNULLI boot source tag: ${KNULLI_TAG}
+          - Buildroot: ${BUILDROOT_VERSION}
+
+          ## Checksums
+
+          See [SHA256SUMS](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/SHA256SUMS) for image integrity checks.
+
+          ## Guides
+
+          | I want to… | Guide |
+          |---|---|
+          | Install RG OS | [Flash to an SD card](https://rgos-cfw.github.io/docs/install-guide.html) |
+          | Check my device | [Supported devices](https://rgos-cfw.github.io/docs/devices.html) |
+          | Check supported systems | [Supported systems](https://rgos-cfw.github.io/docs/systems.html) |
+          | Update my device | [How to update](https://rgos-cfw.github.io/docs/updates.html) |
+          | Add games | [How to add games](https://rgos-cfw.github.io/docs/add-games.html) |
+
+          ## Join the Discord!
+
+          By joining our [Discord Server](https://discord.gg/PmQeRvpGa), you can help grow our community as well as chat with us, get support and much more.
+
+          ## Credits & Thanks
+
+          - Credits to Knulli for the TrimUI Smart Pro Kernel.
+
+          ## Changelog
+
+          GitHub-generated release notes are included below.
+          EOF
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Release assets:"
+          ls -lh release-assets
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.metadata.outputs.tag }}
+          name: RGOS ${{ steps.metadata.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          body_path: RELEASE_NOTES.md
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          make_latest: true
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/*.img.gz
+            release-assets/SHA256SUMS
