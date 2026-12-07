@@ -1,6 +1,6 @@
 # 🎮 RG OS 💿
 
-RG OS is an open source Linux emulation distribution for retro handhelds built on top of Debian using the ROCKNIX kernel and Device Trees.
+RG OS is an open source Linux emulation distribution for retro handhelds built on Buildroot using the Knulli Linux kernel and Device Trees and developed by a small community of enthusiasts. Our goal is to produce an operating system that has the features and capabilities that we need, and to have fun as we develop it.
 
 # Guides
 | I want to… | Guide |
