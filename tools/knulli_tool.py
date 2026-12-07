@@ -12,6 +12,8 @@ import re
 import struct
 import sys
 import urllib.request
+import urllib.error
+import urllib.parse
 import zlib
 
 SECTOR = 512
@@ -441,11 +443,68 @@ def pick_partitions(parts):
     return parts[0], parts[1]
 
 
+def open_image_url(url):
+    """Open a Knulli image URL, resolving GitHub release assets through the API on 404.
+
+    GitHub's human-facing release page can list an asset even when its legacy
+    /releases/download URL is temporarily unavailable. Looking up the asset ID
+    through the release API gives us GitHub's canonical asset download endpoint.
+    Non-GitHub URLs and non-404 failures retain their original behavior.
+    """
+    headers = {"User-Agent": "RGOS-build"}
+    try:
+        return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+        parsed = urllib.parse.urlparse(url)
+        match = re.match(r"^/([^/]+)/([^/]+)/releases/download/([^/]+)/(.+)$", parsed.path)
+        if parsed.netloc.lower() not in ("github.com", "www.github.com") or not match:
+            raise
+        owner, repo, tag, filename = match.groups()
+        api_url = (f"https://api.github.com/repos/{owner}/{repo}/releases/tags/"
+                   f"{urllib.parse.quote(tag, safe='')}")
+        api_req = urllib.request.Request(api_url, headers={
+            **headers, "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        })
+        with urllib.request.urlopen(api_req, timeout=30) as api_resp:
+            release = json.loads(api_resp.read().decode("utf-8"))
+        asset = next((item for item in release.get("assets", [])
+                      if item.get("name") == filename), None)
+        if asset is None:
+            available = ", ".join(item.get("name", "") for item in release.get("assets", []))
+            raise RuntimeError(
+                f"GitHub release {owner}/{repo}@{tag} has no asset named {filename!r}. "
+                f"Available assets: {available or '(none)'}"
+            ) from exc
+        asset_req = urllib.request.Request(asset["url"], headers={
+            **headers, "Accept": "application/octet-stream",
+            "X-GitHub-Api-Version": "2022-11-28",
+        })
+        print(f"Resolved Knulli image through GitHub release asset API (asset id {asset['id']})",
+              flush=True)
+        return urllib.request.urlopen(asset_req, timeout=60)
+
+
+def cmd_download(a):
+    """Download a release asset to disk, using the same GitHub API fallback as fetch."""
+    os.makedirs(os.path.dirname(os.path.abspath(a.output)), exist_ok=True)
+    total = 0
+    with open_image_url(a.url) as resp, open(a.output, "wb") as out:
+        while True:
+            chunk = resp.read(MIB)
+            if not chunk:
+                break
+            out.write(chunk)
+            total += len(chunk)
+    print(f"downloaded: {a.output} ({total} bytes)", flush=True)
+
+
 def cmd_fetch(a):
     os.makedirs(a.outdir, exist_ok=True)
     max_bytes = int(a.max_gib * (1 << 30))
-    req = urllib.request.Request(a.url, headers={"User-Agent": "hellos-build"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with open_image_url(a.url) as resp:
         s = Stream(resp)
         head = s.read(MIB)
         need = gpt_bytes_needed(head)
@@ -981,6 +1040,10 @@ def cmd_payload(a):
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
+    d = sub.add_parser("download")
+    d.add_argument("--url", required=True)
+    d.add_argument("--output", required=True)
+    d.set_defaults(fn=cmd_download)
     f = sub.add_parser("fetch")
     f.add_argument("--url", required=True)
     f.add_argument("--outdir", required=True)

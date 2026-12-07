@@ -460,10 +460,12 @@ main() {
     check_deps
     device_notice
     fetch_sources
+    # Validate and stage the vendor boot image before the expensive Buildroot compile.
+    # A missing release asset should fail early instead of wasting the full build.
+    fetch_knulli
     write_buildroot_external
     build_buildroot
     stage_rootfs
-    fetch_knulli          # before the ramdisk: Knulli's kernel modules are packed into it
     build_ramdisk
     build_payload
     assemble_image
