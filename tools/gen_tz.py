@@ -7,7 +7,7 @@ The launcher is static and has no zoneinfo files, but glibc understands POSIX TZ
 
     python3 tools/gen_tz.py [--zoneinfo /usr/share/zoneinfo] [--output src/launcher/tzdata.h]
 
-The result is committed; building NarcOS does not need tzdata."""
+The result is committed; building RG OS does not need tzdata."""
 import argparse, os, re, sys
 
 VALID = re.compile(r"^[A-Za-z<][A-Za-z0-9+\-:,./<>]*$")

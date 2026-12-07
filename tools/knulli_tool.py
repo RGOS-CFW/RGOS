@@ -16,7 +16,7 @@ import zlib
 
 SECTOR = 512
 MIB = 1 << 20
-PAYLOAD_MAGIC = b"NARCPAY1"
+PAYLOAD_MAGIC = b"RGOSPAY1"
 PAYLOAD_HDR = 4096                  # header page in front of the payload cpio
 PAYLOAD_MAX = 128 * MIB             # boot-resource + userdata (64 MiB each), as shrunk by first-boot setup
 HDR_FMT = "<8s9II16s512s32s1024s"   # Android boot header v0 (+dt_size at offset 40)
@@ -236,7 +236,7 @@ def build_bootimg(info, ramdisk, cmdline):
 # ---------------------------------------------------------------------------
 FAT_RSVD = 32                              # reserved sectors (boot sector, FSInfo, backups)
 FAT_NAME = b"BOOT    IMG"                  # 8.3 name of the boot image in the root directory
-FAT_LABEL = b"NARC BOOT  "                 # volume label, 11 bytes
+FAT_LABEL = b"RGOS BOOT  "                 # volume label, 11 bytes
 FAT_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1   # fixed date: keeps the build reproducible
 FAT_EOC = 0x0FFFFFFF
 
@@ -276,7 +276,7 @@ def fat32_build(data, total, hidden):
 
     bs = bytearray(SECTOR)
     bs[0:3] = b"\xEB\x58\x90"
-    bs[3:11] = b"NARC    "
+    bs[3:11] = b"RGOS    "
     struct.pack_into("<HBHBHHBHHHIIIHHIHH12sBBBI11s8s", bs, 11,
                      SECTOR, spc, FAT_RSVD, 2, 0, 0, 0xF8, 0, 63, 255,
                      hidden & 0xFFFFFFFF, total, fat, 0, 0, 2, 1, 6, bytes(12),
@@ -587,7 +587,7 @@ def ramdisk_partition_image(head, ramdisk):
 
 def env_report(blob):
     """Print the boot related entries of Knulli's U-Boot environment (and warn about the ones that make a
-    NarcOS card boot to a black screen: a separate ramdisk/slot partition, or a fixed mmc device)."""
+    RG OS card boot to a black screen: a separate ramdisk/slot partition, or a fixed mmc device)."""
     loc = env_locate(blob)
     if not loc:
         print("U-Boot env     : not readable, cannot report boot entries")
@@ -601,16 +601,16 @@ def env_report(blob):
     print("--- end of U-Boot env entries ---")
     text = " ".join(shown)
     if re.search(r"(sunxi_flash|read)\s+\S+\s+ramdisk\b", text):
-        print("warning: U-Boot reads a separate `ramdisk` partition; NarcOS leaves it empty. If the card gives a "
+        print("warning: U-Boot reads a separate `ramdisk` partition; RG OS leaves it empty. If the card gives a "
               "black screen, that is the first thing to look at.")
     if re.search(r"boot_(a|b)\b|boot_slot|slot_suffix", text):
-        print("warning: the environment selects A/B boot slots; NarcOS only writes the plain `boot` partition.")
+        print("warning: the environment selects A/B boot slots; RG OS only writes the plain `boot` partition.")
 
 
 def compact_gpt(head, lay, boot_len, rd_len, pay_len, env_len):
     """The Smart Pro S table starts with a 5 GiB boot-resource, which makes the image ~5.4 GB although nothing
     is stored in it. Re-lay the partitions back to back (names, types, GUIDs and order unchanged, sizes just
-    big enough for what NarcOS puts in them) and rewrite the primary GPT + a backup GPT at the end.
+    big enough for what RG OS puts in them) and rewrite the primary GPT + a backup GPT at the end.
     Returns (new head bytes, {name: (offset, size)}, total image bytes, backup GPT bytes)."""
     h = bytearray(head)
     if h[512:520] != b"EFI PART":
@@ -775,7 +775,7 @@ def cmd_kmods(a):
         extra_names += [n for n in en if n not in extra_names]
     if not kos:
         print("kernel modules : none found in Knulli's ramdisks (the display driver may live in its root file system)")
-        print("warning: NO kernel modules in the NarcOS ramdisk. If the Smart Pro S shows a grey/black screen, the display\n"
+        print("warning: NO kernel modules in the RG OS ramdisk. If the Smart Pro S shows a grey/black screen, the display\n"
               "         driver is probably a module in Knulli's root file system. Extract /lib/modules from it with\n"
               "         tools/grab_kmods.sh and rebuild with KMODS_DIR=<that directory> (see docs/TRIMUI_SMART_PRO_S.md).",
               file=sys.stderr)
@@ -850,7 +850,7 @@ def cmd_assemble(a):
         with open(a.payload, "rb") as f:
             payload = f.read()
         if payload[:8] != PAYLOAD_MAGIC or len(payload) > PAYLOAD_MAX:
-            die("payload file is not a valid NARC payload")
+            die("payload file is not a valid RGOS payload")
 
     backup = None
     total = 0

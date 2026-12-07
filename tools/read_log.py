@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-r"""Print the NarcOS boot log that the Smart Pro S build stores on the card (src/init/bootlog.c).
+r"""Print the RG OS boot log that the Smart Pro S build stores on the card (src/init/bootlog.c).
 
     python3 tools/read_log.py \\.\PhysicalDrive2        (Windows, run as administrator; see Disk Management)
     sudo python3 tools/read_log.py /dev/sdX             (Linux)
-    python3 tools/read_log.py NarcOS-trimui-smart-pro-s.img
+    python3 tools/read_log.py RG OS-trimui-smart-pro-s.img
 
 The log sits at the start of the 'boot-resource' partition. Boot the card, wait ~2 minutes, power off, then run this."""
 import struct, sys
@@ -36,8 +36,8 @@ def main():
         off = find_log(f)
         f.seek(off)
         head = f.read(SECTOR)
-        if head[:8] != b"NARCLOG1":
-            sys.exit("no NarcOS log yet: boot this card on the Smart Pro S, wait ~2 minutes, power off, try again")
+        if head[:8] != b"RGOSLOG1":
+            sys.exit("no RG OS log yet: boot this card on the Smart Pro S, wait ~2 minutes, power off, try again")
         n = int(head.split(b"len=")[1].split(b"\n")[0])
         f.seek(off + SECTOR)
         sys.stdout.write(f.read(n).decode("utf-8", "replace"))

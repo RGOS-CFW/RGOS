@@ -2,8 +2,8 @@
  * about the display and the launcher and store it as plain text at the start of the card's (otherwise
  * unused) boot-resource partition, so it can be read on a PC without a UART:
  *     python3 tools/read_log.py <card device or image>
- * Only built for the Smart Pro S (-DNARC_DEVICE_TSPS). Runs in a child process of /init. */
-#ifdef NARC_DEVICE_TSPS
+ * Only built for the Smart Pro S (-DRGOS_DEVICE_TSPS). Runs in a child process of /init. */
+#ifdef RGOS_DEVICE_TSPS
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -101,7 +101,7 @@ static void collect(int round)
     ln = 0;
     lg[0] = 0;
     char b[64];
-    snprintf(b, sizeof b, "NarcOS boot log, snapshot %d\n", round);
+    snprintf(b, sizeof b, "RG OS boot log, snapshot %d\n", round);
     put(b);
     file("version", "/proc/version", 1024);
     file("cmdline", "/proc/cmdline", 1024);
@@ -133,7 +133,7 @@ static void store(void)
     int fd = open(dev, O_WRONLY);
     if (fd < 0) return;
     char hdr[LOG_HDR] = {0};
-    snprintf(hdr, sizeof hdr, "NARCLOG1\nlen=%zu\n", ln);
+    snprintf(hdr, sizeof hdr, "RGOSLOG1\nlen=%zu\n", ln);
     size_t total = (LOG_HDR + ln + 511) & ~(size_t)511;
     char *out = calloc(1, total);
     if (out) {

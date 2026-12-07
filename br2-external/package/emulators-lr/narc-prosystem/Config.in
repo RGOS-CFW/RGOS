@@ -1,4 +1,0 @@
-config BR2_PACKAGE_NARC_PROSYSTEM
-	bool "narc-prosystem"
-	help
-	  ProSystem Atari 7800 libretro core

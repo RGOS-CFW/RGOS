@@ -1,4 +1,0 @@
-config BR2_PACKAGE_NARC_STELLA2014
-	bool "narc-stella2014"
-	help
-	  stella2014 Atari 2600 libretro core

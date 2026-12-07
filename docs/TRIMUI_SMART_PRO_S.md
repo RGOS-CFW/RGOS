@@ -5,7 +5,7 @@ DEVICE=trimui-smart-pro-s ./build.sh        # or the "trimui-smart-pro-s" choice
 ```
 
 This takes the boot files from Knulli's `knulli-t527-trimui-smart-pro-s-scarab-20260511.img.gz`
-(U-Boot, GPT, vendor 5.15 kernel + DTB) exactly like the Smart Pro build does, and puts NarcOS's own
+(U-Boot, GPT, vendor 5.15 kernel + DTB) exactly like the Smart Pro build does, and puts RG OS's own
 ramdisk on top. **It has not been run on a real Smart Pro S.** Knulli ships this device as an
 *early release* (Scarab changelog: "initial alpha support"), and the Smart Pro S is a different SoC
 (Allwinner A523/T527, not the A133), so the parts of the launcher that talk to hardware are
@@ -15,18 +15,18 @@ best guesses built from public sources. This page lists every guess, how it fail
 
 | Area | Change |
 |---|---|
-| `build.sh`, CI | new device `trimui-smart-pro-s` → SoC token `t527`; kernel console `ttyAS0` (the A523 BSP names UARTs `ttyAS<n>`); the launcher is compiled with `-DNARC_DEVICE_TSPS`, and the build fails if that define did not reach the compiler |
+| `build.sh`, CI | new device `trimui-smart-pro-s` → SoC token `t527`; kernel console `ttyAS0` (the A523 BSP names UARTs `ttyAS<n>`); the launcher is compiled with `-DRGOS_DEVICE_TSPS`, and the build fails if that define did not reach the compiler |
 | `src/common/device.h` | per-device hardware profile (pad ports, baud, power GPIOs, framebuffer mode) |
-| `src/launcher/launcher.c` | profile-driven pad ports/baud/GPIOs; baud fallback; display geometry probe; `narc.*` kernel cmdline overrides; one extra diagnostics line |
-| `src/retroarch/narc_gfx.c` | takes the panel geometry from the launcher (`NARC_FB`); rotation 180/270 added |
+| `src/launcher/launcher.c` | profile-driven pad ports/baud/GPIOs; baud fallback; display geometry probe; `rgos.*` kernel cmdline overrides; one extra diagnostics line |
+| `src/retroarch/rgos_gfx.c` | takes the panel geometry from the launcher (`RGOS_FB`); rotation 180/270 added |
 
 The Smart Pro (A133) profile is the default and behaves exactly as before; the tests check that.
 
 ## How the S card boots (same chain as the Smart Pro, built from Knulli's own parts)
 
 The card keeps Knulli's boot0/U-Boot area, GPT and U-Boot environment byte for byte, and Knulli's kernel + DTB
-(`boot` partition, repacked with NarcOS's ramdisk, as on the Smart Pro). Two things differ because the S table has
-more partitions: NarcOS's ramdisk is also written into Knulli's separate `ramdisk` partition, in the container format
+(`boot` partition, repacked with RG OS's ramdisk, as on the Smart Pro). Two things differ because the S table has
+more partitions: RG OS's ramdisk is also written into Knulli's separate `ramdisk` partition, in the container format
 found there (gzip/cpio raw, uImage with a rebuilt header), and the RetroArch payload lives at the start of `userdata`
 instead of `boot-resource`, which is Knulli's own boot data on this board and is left untouched. The build log prints
 Knulli's U-Boot boot entries and the ramdisk partition format it found.
@@ -43,7 +43,7 @@ sudo python3 tools/read_log.py /dev/sdX          (Linux)
 ```
 
 Kernel modules: the build copies every `*.ko` from Knulli's boot.img ramdisk and `ramdisk` partition into the
-NarcOS ramdisk (`/lib/modules`, `knulli_tool.py kmods`), and `/init` loads them all at boot (`modules.load` order,
+RG OS ramdisk (`/lib/modules`, `knulli_tool.py kmods`), and `/init` loads them all at boot (`modules.load` order,
 then retrying for dependencies). The result is in the log under "module loading (init)". The build log line
 `kernel modules : none found` means Knulli keeps its modules in its root file system instead, which this does not read.
 
@@ -55,7 +55,7 @@ stopped before `/init` (U-Boot, ramdisk partition, kernel), and the log will not
 `U-Boot env: boot related entries` lines are what is needed.
 
 **Display driver as a module (the likely cause of a grey screen).** If the build log says `kernel modules : none found`
-(or the ramdisk partition on the card is only a few MiB), the NarcOS ramdisk has no display driver. Knulli keeps its
+(or the ramdisk partition on the card is only a few MiB), the RG OS ramdisk has no display driver. Knulli keeps its
 modules in the squashfs root file system on its big first partition, which this build does not carry. Fetch them once
 from a Knulli S card or image and hand them to the build:
 
@@ -85,25 +85,25 @@ root file system loads).
 | # | Guess | Source / confidence | If wrong you see | Fix (rebuild with `CMDLINE=` — see below) |
 |---|---|---|---|---|
 | 1 | Pad MCUs are `ttyAS5` / `ttyAS7` (BSP names of uart5/uart7) | linux-sunxi page + community input-daemon docs. **High** | Diagnostics shows no `ttyAS5/7` | — |
-| 2 | **Left MCU = `ttyAS7`, right = `ttyAS5`** | Inferred from how tools list the ports (`ttyS3/4` ↔ `ttyAS5/7`). **Low–medium** | Face buttons move the cursor (X up, Y left, A right, B down); D-pad right/down act as A/B | `narc.padl=ttyAS5 narc.padr=ttyAS7` |
-| 3 | +5 V side-board rail (feeds the pad MCUs) is **PK15 = sysfs GPIO 335** | Mainline bring-up notes say PK15; 335 = 10·32+15 is the usual Allwinner numbering. **Medium–low**, and GPIO sysfs may be absent in the 5.15 kernel | Both pad ports show `RX 0` | `narc.pwr=<gpio>[,<gpio>:0|1|in...]`; `narc.pwr=` (empty) if the kernel already powers it |
-| 4 | Pad baud is 9600 | One bring-up source. **Medium-high**; the launcher also tries 19200 on its own after 200 bytes without a valid frame | Self-corrects; the diagnostics line shows the result | `narc.baud=<rate>` pins it |
+| 2 | **Left MCU = `ttyAS7`, right = `ttyAS5`** | Inferred from how tools list the ports (`ttyS3/4` ↔ `ttyAS5/7`). **Low–medium** | Face buttons move the cursor (X up, Y left, A right, B down); D-pad right/down act as A/B | `rgos.padl=ttyAS5 rgos.padr=ttyAS7` |
+| 3 | +5 V side-board rail (feeds the pad MCUs) is **PK15 = sysfs GPIO 335** | Mainline bring-up notes say PK15; 335 = 10·32+15 is the usual Allwinner numbering. **Medium–low**, and GPIO sysfs may be absent in the 5.15 kernel | Both pad ports show `RX 0` | `rgos.pwr=<gpio>[,<gpio>:0|1|in...]`; `rgos.pwr=` (empty) if the kernel already powers it |
+| 4 | Pad baud is 9600 | One bring-up source. **Medium-high**; the launcher also tries 19200 on its own after 200 bytes without a valid frame | Self-corrects; the diagnostics line shows the result | `rgos.baud=<rate>` pins it |
 | 5 | Frame format is the Smart Pro's (`FF … FE`, 8 bytes, buttons in byte 2, same bit map) | Assumed, **unverified** | Ports show `RX n` with changing bytes, but nothing reacts (the diagnostics screen prints the last 8 bytes per port) | Code: `PAD_*` and the `*_MAP` tables in `launcher.c` |
-| 7 | **Stick bytes**: each MCU frame carries its stick as `xH xL yH yL` (bytes 3-6), 16-bit big-endian, centre learned at boot | Layout assumed, **unverified** on both devices | Menu cursor drifts or ignores the stick; sticks stuck at an extreme in a game; diagnostics `STICK` line shows `C`/`H` values that look wrong | `narc.stick=be16\|le16\|hi8\|lo8\|off`, `narc.stickinv=lx,ly,rx,ry` (any subset) |
-| 6 | Display: fbdev says 1280×720 (virtual 1440) but the panel scans the same memory as portrait 720×1280, 2880 B/row (Knulli issue #121) → draw as a portrait panel, rotate 90° in software like on the Smart Pro | One user report with a DRM state dump. **Medium** | Sheared/garbled picture; or upside-down | upside-down: `narc.rot=270`; fbdev actually fine: `narc.fb=native` |
+| 7 | **Stick bytes**: each MCU frame carries its stick as `xH xL yH yL` (bytes 3-6), 16-bit big-endian, centre learned at boot | Layout assumed, **unverified** on both devices | Menu cursor drifts or ignores the stick; sticks stuck at an extreme in a game; diagnostics `STICK` line shows `C`/`H` values that look wrong | `rgos.stick=be16\|le16\|hi8\|lo8\|off`, `rgos.stickinv=lx,ly,rx,ry` (any subset) |
+| 6 | Display: fbdev says 1280×720 (virtual 1440) but the panel scans the same memory as portrait 720×1280, 2880 B/row (Knulli issue #121) → draw as a portrait panel, rotate 90° in software like on the Smart Pro | One user report with a DRM state dump. **Medium** | Sheared/garbled picture; or upside-down | upside-down: `rgos.rot=270`; fbdev actually fine: `rgos.fb=native` |
 
 Pinning flags (all optional, all space separated, appended to `CMDLINE`):
-`narc.padl=` `narc.padr=` `narc.baud=` `narc.pwr=` `narc.rot=0|90|180|270` `narc.fb=portrait|native` `narc.stick=` `narc.stickinv=`
-and `narc.tz=<POSIX TZ string>`, the default zone for the clock in the top left (UTC if unset), e.g.
-`narc.tz=AST4ADT,M3.2.0,M11.1.0` (Halifax; DST rules included, no tzdata needed). The zone can also be
+`rgos.padl=` `rgos.padr=` `rgos.baud=` `rgos.pwr=` `rgos.rot=0|90|180|270` `rgos.fb=portrait|native` `rgos.stick=` `rgos.stickinv=`
+and `rgos.tz=<POSIX TZ string>`, the default zone for the clock in the top left (UTC if unset), e.g.
+`rgos.tz=AST4ADT,M3.2.0,M11.1.0` (Halifax; DST rules included, no tzdata needed). The zone can also be
 chosen on the device in **Settings → General → Timezone**; that choice is saved on SHARE and wins over
-`narc.tz`. The clock shows `--:--` until the system time has been set.
+`rgos.tz`. The clock shows `--:--` until the system time has been set.
 The SHARE partition is created by first-boot setup on the S as well (see below), so the zone sticks.
 Overrides in effect are announced on the diagnostics line.
 
 ```
 DEVICE=trimui-smart-pro-s \
-CMDLINE="console=ttyAS0,115200 console=tty0 loglevel=4 panic=0 rdinit=/init narc.padl=ttyAS5 narc.padr=ttyAS7" \
+CMDLINE="console=ttyAS0,115200 console=tty0 loglevel=4 panic=0 rdinit=/init rgos.padl=ttyAS5 rgos.padr=ttyAS7" \
 ./build.sh
 ```
 
@@ -117,7 +117,7 @@ CMDLINE="console=ttyAS0,115200 console=tty0 loglevel=4 panic=0 rdinit=/init narc
 3. Press buttons and watch the counts: `RX` growing on `ttyAS5`/`ttyAS7` means the power rail (guess 3)
    and baud (guess 4) are fine; frames that start with `FF` and end with `FE` mean the format (guess 5) is.
 4. The debug UART header is 115200 8N1 (PB9 TX / PB10 RX per linux-sunxi). The launcher prints its serial-port
-   status there (`[NarcOS] ttyAS5/R rx=…`) about once a second and accepts keys typed on it as a fallback.
+   status there (`[RG OS] ttyAS5/R rx=…`) about once a second and accepts keys typed on it as a fallback.
 
 ## Things that fail at build or first boot, and why
 
@@ -125,7 +125,7 @@ CMDLINE="console=ttyAS0,115200 console=tty0 loglevel=4 panic=0 rdinit=/init narc
   differs from the A133's. The S table is `boot-resource` (5 GiB), `env`, `boot`, `ramdisk`, `userdata`, so the tool
   picks the partitions named `boot` and `env` (not "the first two") and reads them in disk order; the stream is
   ~5.4 GiB long, so the fetch step takes a while (it is only read, never stored). The assembled image is compacted:
-  the partitions are laid back to back with NarcOS-sized partitions (names, types and order kept, new primary +
+  the partitions are laid back to back with RG OS-sized partitions (names, types and order kept, new primary +
   backup GPT), so the S image is ~100 MB like the Smart Pro's instead of ~5.4 GB.
   It still refuses AOSP v1–v4 boot headers, and `tests/test_knulli_tool.py` checks both layouts on synthetic images.
   The printed partition table is what is needed to adapt it further.
@@ -146,7 +146,7 @@ tests/run.sh
 * device profile logic for both devices: cmdline parsing and validation, port/role mapping, GPIO list parsing,
   display geometry (the S's "landscape fbdev, portrait memory" case, the fit check, overrides);
 * baud fallback on a real pty (stays put under 200 bytes, swaps, locks after the first valid frame, never touches monitor ports);
-* `narc_gfx.c` against stub headers: every rotation (0/90/180/270), the S's portrait surface, bad `NARC_FB` values,
+* `rgos_gfx.c` against stub headers: every rotation (0/90/180/270), the S's portrait surface, bad `RGOS_FB` values,
   compared pixel-for-pixel with the launcher's own rotation mapping, and no writes outside the scanned page;
 * the original input self-test.
 
@@ -160,7 +160,7 @@ Knulli Scarab release/changelog and issue #121 (`knulli-cfw/knulli-linux`); linu
 ## Analog sticks (both devices)
 
 The left MCU's stick is the left stick, the right MCU's the right stick (joydev axes 0/1 and 2/3 of the
-"NARC Pad" uinput device; `retroarch.cfg` binds them). In RetroArch the left stick also acts as the D-pad
+"RGOS Pad" uinput device; `retroarch.cfg` binds them). In RetroArch the left stick also acts as the D-pad
 (`input_player1_analog_dpad_mode = 1`) because the NES and Atari cores have no analog input; the right stick
 stays analog. In the launcher menus either stick moves the cursor like the D-pad.
 
@@ -168,8 +168,8 @@ The frame format is not documented, so the stick values are calibrated at run ti
 untouched for the first seconds after power-on** (the first 8 frames are averaged as the centre), the range
 grows with the largest deflection seen, and there is a 12.5 % dead zone. The diagnostics line
 `STICK BE16  L x,y (C cx,cy H hx,hy)  R ...` shows the scaled position (-32767..32767), the centre and the half
-range of each axis. If the centre looks wrong (e.g. `C 0,0` or a huge `H`), try another layout with `narc.stick=`;
+range of each axis. If the centre looks wrong (e.g. `C 0,0` or a huge `H`), try another layout with `rgos.stick=`;
 the two X axes are flipped by default (the MCU reports left/right mirrored; up/down is correct). If an axis is
-now the wrong way round, set `narc.stickinv=` to the axes that should be flipped (for example `lx,rx,ly,ry`, or `none` for no
+now the wrong way round, set `rgos.stickinv=` to the axes that should be flipped (for example `lx,rx,ly,ry`, or `none` for no
 flips); the diagnostics `STICK` line shows the active flips as `INV XY XY`.
 Signed stick values are not handled by the default layouts.

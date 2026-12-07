@@ -1,5 +1,5 @@
-/* init.c - NarcOS PID 1. System plumbing only: mounts, the SoC watchdog, the first-boot SD card
- * job (share.c) and keeping the frontend (narc-launcher) alive. Everything the user sees or
+/* init.c - RG OS PID 1. System plumbing only: mounts, the SoC watchdog, the first-boot SD card
+ * job (share.c) and keeping the frontend (rgos-launcher) alive. Everything the user sees or
  * touches lives in the launcher package. Never exits: if PID 1 dies the kernel panics. */
 #include <fcntl.h>
 #include <linux/watchdog.h>
@@ -17,16 +17,16 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "narc.h"
+#include "rgos.h"
 
 int share_first_boot(void);                              /* share.c */
-#ifdef NARC_DEVICE_TSPS
+#ifdef RGOS_DEVICE_TSPS
 void bootlog_run(void);                                  /* bootlog.c: S bring-up log on the card */
 #endif
 
 static int wdt_fd = -1;
 static pid_t share_pid = -1, launcher_pid = -1, mod_pid = -1;
-#ifdef NARC_DEVICE_TSPS
+#ifdef RGOS_DEVICE_TSPS
 /* The display driver is one of the modules loaded at boot. An early /dev/fb0 (the bootloader's simplefb) can
  * exist before it and is thrown away when the real driver registers, so the launcher must not map the
  * framebuffer before that happened: wait for the module loader (max MOD_WAIT_MS), then let the driver settle. */
@@ -65,25 +65,25 @@ static long now_ms(void)
 /* first-boot SHARE partition job runs in a child so the watchdog keeps being fed */
 static void share_start(void)
 {
-    int fd = open(NARC_SHARE_BUSY, O_WRONLY | O_CREAT, 0600);   /* the launcher waits for this to go away */
+    int fd = open(RGOS_SHARE_BUSY, O_WRONLY | O_CREAT, 0600);   /* the launcher waits for this to go away */
     if (fd >= 0) close(fd);
     share_pid = fork();
     if (share_pid == 0) {
         if (nice(10)) { }
         if (!freopen("/tmp/share.log", "w", stdout)) { }    /* bootlog.c copies this to the card (S bring-up) */
         int rc = share_first_boot();
-        unlink(NARC_SHARE_BUSY);
+        unlink(RGOS_SHARE_BUSY);
         _exit(rc < 0 ? 1 : 0);
     }
-    if (share_pid < 0) unlink(NARC_SHARE_BUSY);
+    if (share_pid < 0) unlink(RGOS_SHARE_BUSY);
 }
 
 static pid_t launcher_start(void)
 {
     pid_t p = fork();
     if (p == 0) {
-        execl(NARC_LAUNCHER, "narc-launcher", (char *)NULL);
-        fprintf(stderr, "NarcOS: cannot start %s\n", NARC_LAUNCHER);
+        execl(RGOS_LAUNCHER, "rgos-launcher", (char *)NULL);
+        fprintf(stderr, "RG OS: cannot start %s\n", RGOS_LAUNCHER);
         _exit(127);
     }
     return p;
@@ -179,13 +179,13 @@ int main(void)
         if (mod_pid == 0) { modules_load(); _exit(0); }
     }
     long boot_ms = now_ms();
-#ifdef NARC_DEVICE_TSPS
+#ifdef RGOS_DEVICE_TSPS
     if (fork() == 0) { if (nice(15)) { } bootlog_run(); _exit(0); }
 #endif
 
     long started = 0;
     for (;;) {
-#ifdef NARC_DEVICE_TSPS
+#ifdef RGOS_DEVICE_TSPS
         int hold_launcher = 0;
         if (launcher_pid < 0) {
             long t = now_ms();
@@ -208,14 +208,14 @@ int main(void)
             share_pid = -1;
         } else if (p == mod_pid) {
             mod_pid = -1;
-#ifdef NARC_DEVICE_TSPS
+#ifdef RGOS_DEVICE_TSPS
             mod_done_ms = now_ms();
 #endif
         } else if (p == launcher_pid) {
             launcher_pid = -1;
-            if (WIFEXITED(st) && WEXITSTATUS(st) == NARC_EXIT_REBOOT) power(0);
-            if (WIFEXITED(st) && WEXITSTATUS(st) == NARC_EXIT_POWEROFF) power(1);
-            fprintf(stderr, "NarcOS: launcher exited (status 0x%x), restarting\n", st);
+            if (WIFEXITED(st) && WEXITSTATUS(st) == RGOS_EXIT_REBOOT) power(0);
+            if (WIFEXITED(st) && WEXITSTATUS(st) == RGOS_EXIT_POWEROFF) power(1);
+            fprintf(stderr, "RG OS: launcher exited (status 0x%x), restarting\n", st);
             if (now_ms() - started < 3000)                /* crash loop: do not spin */
                 for (int i = 0; i < 20; i++) nap(100);
         }

@@ -1,0 +1,4 @@
+config BR2_PACKAGE_RGOS_STELLA2014
+	bool "rgos-stella2014"
+	help
+	  stella2014 Atari 2600 libretro core

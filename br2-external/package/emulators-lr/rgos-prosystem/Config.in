@@ -1,0 +1,4 @@
+config BR2_PACKAGE_RGOS_PROSYSTEM
+	bool "rgos-prosystem"
+	help
+	  ProSystem Atari 7800 libretro core

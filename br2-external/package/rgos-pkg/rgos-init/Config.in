@@ -1,0 +1,5 @@
+config BR2_PACKAGE_RGOS_INIT
+	bool "rgos-init"
+	help
+	  RG OS PID 1: mounts, watchdog, first-boot SD card setup,
+	  keeps the launcher running.

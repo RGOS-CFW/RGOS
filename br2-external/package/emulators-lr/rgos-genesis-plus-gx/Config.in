@@ -1,0 +1,4 @@
+config BR2_PACKAGE_RGOS_GENESIS_PLUS_GX
+	bool "rgos-genesis-plus-gx"
+	help
+	  Genesis Plus GX libretro core (Game Gear, Master System and Sega Genesis)

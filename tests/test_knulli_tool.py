@@ -92,10 +92,10 @@ def run(layout, name):
     if has_rd:
         fin.seek(lay["rd_offset"]); assert fin.read(2) == b"\x1f\x8b", "our ramdisk not in Knulli's ramdisk partition"
         assert fin.read(1) is not None
-        fin.seek(lay["data_offset"]); assert fin.read(8) == b"NARCPAY1", "payload not at start of userdata"
-        fin.seek(lay["res_offset"]); assert fin.read(8) != b"NARCPAY1", "boot-resource (Knulli boot data) was overwritten"
+        fin.seek(lay["data_offset"]); assert fin.read(8) == b"RGOSPAY1", "payload not at start of userdata"
+        fin.seek(lay["res_offset"]); assert fin.read(8) != b"RGOSPAY1", "boot-resource (Knulli boot data) was overwritten"
     else:
-        fin.seek(lay["res_offset"]); assert fin.read(8) == b"NARCPAY1"
+        fin.seek(lay["res_offset"]); assert fin.read(8) == b"RGOSPAY1"
     fin.seek(0); assert fin.read(520)[512:520] == b"EFI PART"
     if has_rd:
         size = os.path.getsize(f"{d}/final.img")

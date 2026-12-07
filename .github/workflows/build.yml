@@ -1,4 +1,4 @@
-name: Build NARC image
+name: Build RGOS image
 
 on:
   workflow_dispatch:
@@ -111,7 +111,7 @@ jobs:
       - name: Upload image
         uses: actions/upload-artifact@v4
         with:
-          name: NarcOS-${{ env.DEVICE }}-${{ env.BOOT_FS }}-mmc${{ env.BOOT_MMC }}
+          name: RG OS-${{ env.DEVICE }}-${{ env.BOOT_FS }}-mmc${{ env.BOOT_MMC }}
           path: out/
           if-no-files-found: error
           retention-days: 14

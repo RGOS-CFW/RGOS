@@ -1,0 +1,13 @@
+RGOS_INIT_VERSION = 1
+RGOS_INIT_SITE = $(RGOS_SRC)/init
+RGOS_INIT_SITE_METHOD = local
+
+define RGOS_INIT_BUILD_CMDS
+	$(TARGET_CC) -static -O2 -Wall $(RGOS_DEFS) -I$(RGOS_SRC)/common -I$(RGOS_GEN) -o $(@D)/rgos-init $(@D)/init.c $(@D)/share.c $(@D)/bootlog.c
+endef
+
+define RGOS_INIT_INSTALL_TARGET_CMDS
+	$(INSTALL) -D -m 0755 $(@D)/rgos-init $(TARGET_DIR)/opt/rgos/init
+endef
+
+$(eval $(generic-package))

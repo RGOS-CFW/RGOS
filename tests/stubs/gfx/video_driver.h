@@ -1,4 +1,4 @@
-/* test stub: just enough of RetroArch's video driver API for narc_gfx.c to compile */
+/* test stub: just enough of RetroArch's video driver API for rgos_gfx.c to compile */
 #include <stdbool.h>
 #include <stdint.h>
 typedef struct { unsigned rgb32; } video_info_t;

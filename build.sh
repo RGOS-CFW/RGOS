@@ -13,7 +13,7 @@
 #
 # What is ours:
 #   * a small static /init (PID 1: mounts, SoC watchdog, first-boot job) plus the static
-#     narc-launcher frontend (draws the launcher on /dev/fb0, reads the serial pad, starts games),
+#     rgos-launcher frontend (draws the launcher on /dev/fb0, reads the serial pad, starts games),
 #     packed as a gzip cpio and used as the boot.img ramdisk
 #   * a rewritten kernel command line (panic=0, rdinit=/init)
 #   * first-boot setup in /init (share.c): on the SD card it booted from it shrinks Knulli's
@@ -25,7 +25,7 @@
 #
 #   * RetroArch + the fceumm NES, Atari 2600 (stella2014) and Atari 5200 (a5200) and Atari 7800 (prosystem) cores plus the Game Boy / Game Boy Color core (gambatte), the Game Boy Advance core (mgba) and the Capcom CPS1/CPS2/CPS3 arcade cores (fbalpha2012_cps1/2/3) and FinalBurn Neo (fbneo), built from source and packed into a payload together with
 #     the few glibc libraries they need (/bin/retroarch, /lib/fceumm_libretro.so, /etc/retroarch.cfg).
-#     RetroArch gets a tiny extra video driver ("narc", writes straight to /dev/fb0). The serial
+#     RetroArch gets a tiny extra video driver ("rgos", writes straight to /dev/fb0). The serial
 #     pad is mirrored into a uinput gamepad while a game runs. Games menu: pick a system, then a
 #     game from /share/roms/<system>/ on the SHARE partition (NES: roms/nes). Select+Start quits.
 #     The payload is far too big for Knulli's 15 MiB boot partition (the kernel alone is
@@ -35,9 +35,9 @@
 #
 # Knulli's own ramdisk and rootfs are never used or written to the image.
 #
-# NarcOS userland = Buildroot. All target software (the /init launcher, RetroArch with the narc
+# RG OS userland = Buildroot. All target software (the /init launcher, RetroArch with the rgos
 # fb driver, the fceumm core, the glibc runtime) is cross-built by Buildroot (BR2_EXTERNAL tree
-# "NARC", generated below) with a pinned Bootlin aarch64 glibc toolchain. The kernel is still
+# "RGOS", generated below) with a pinned Bootlin aarch64 glibc toolchain. The kernel is still
 # Knulli's vendor BSP kernel (Allwinner A133 needs the vendor tree, it is not in mainline/Buildroot).
 #
 # Devices: trimui-smart-pro (default, A133), trimui-smart-pro-s (T527/A523, TG5050; Knulli lists it
@@ -72,7 +72,7 @@
 #          BR2_DL_DIR=...           Buildroot download cache (default $WORK/dl)
 #          CMDLINE="..."            kernel command line (merged with Knulli's unless CMDLINE_MERGE=0).
 #                                   Device guesses can be fixed here without code changes, e.g. append
-#                                   narc.padl=ttyAS5 narc.padr=ttyAS7 narc.baud=9600 narc.pwr=335 narc.rot=270 narc.fb=native
+#                                   rgos.padl=ttyAS5 rgos.padr=ttyAS7 rgos.baud=9600 rgos.pwr=335 rgos.rot=270 rgos.fb=native
 #          KMODS_DIR=...            directory with kernel modules (*.ko, *.ko.gz, *.ko.xz, modules.dep) to put into the
 #                                   ramdisk in addition to what Knulli's ramdisks contain; get one with tools/grab_kmods.sh.
 #                                   Needed on the Smart Pro S when its display driver is a module in Knulli's root fs.
@@ -128,10 +128,10 @@ FBNEO_URL="${FBNEO_URL:-https://github.com/libretro/FBNeo.git}"
 # Launcher hardware profile (src/common/device.h) and the name the kernel gives the debug UART:
 # the A523 BSP calls its UARTs ttyAS<n>, the A133 BSP ttyS<n>.
 case "$DEVICE" in
-    trimui-smart-pro-s) NARC_DEVICE=tsps; CON_TTY=ttyAS0; PROFILE_MARK=ttyAS7; PAYLOAD_PART=userdata ;;
-    *)                  NARC_DEVICE=tsp;  CON_TTY=ttyS0;  PROFILE_MARK=ttyS4; PAYLOAD_PART=boot-resource ;;
+    trimui-smart-pro-s) RGOS_DEVICE=tsps; CON_TTY=ttyAS0; PROFILE_MARK=ttyAS7; PAYLOAD_PART=userdata ;;
+    *)                  RGOS_DEVICE=tsp;  CON_TTY=ttyS0;  PROFILE_MARK=ttyS4; PAYLOAD_PART=boot-resource ;;
 esac
-NARC_DEFS="-DNARC_DEVICE_$(printf '%s' "$NARC_DEVICE" | tr 'a-z' 'A-Z')"
+RGOS_DEFS="-DRGOS_DEVICE_$(printf '%s' "$RGOS_DEVICE" | tr 'a-z' 'A-Z')"
 # console=tty0 last => /dev/console is the handheld's screen; the UART is the other console.
 CMDLINE="${CMDLINE:-console=${CON_TTY},115200 console=tty0 loglevel=4 panic=0 rdinit=/init}"
 # 1 = keep Knulli's hardware-specific kernel args (minus root/init/console/panic)
@@ -147,7 +147,7 @@ PAYLOAD_FILE="$WORK/payload.bin"   # RetroArch + core + libs, stored raw on the 
 ROOTFS="$WORK/rootfs"        # payload tree (RetroArch, core, libs, config) picked out of Buildroot's target/
 BR_SRC="$WORK/buildroot"     # Buildroot source tree
 BR_OUT="$WORK/br-out"        # Buildroot output (target/, build/, host/)
-EXT="$WORK/br2-external"     # generated BR2_EXTERNAL tree (defconfig + narc-* packages)
+EXT="$WORK/br2-external"     # generated BR2_EXTERNAL tree (defconfig + rgos-* packages)
 RA_SRC="$WORK/retroarch-src"
 FCEUMM_SRC="$WORK/fceumm-src"
 STELLA_SRC="$WORK/stella2014-src"
@@ -185,7 +185,7 @@ fetch_sources() {
     git -C "$RA_SRC" init -q
     git -C "$RA_SRC" fetch -q --depth 1 "$RA_URL" "$RA_REF"
     git -C "$RA_SRC" checkout -q FETCH_HEAD
-    cp "$ROOT/src/retroarch/narc_gfx.c" "$RA_SRC/gfx/drivers/narc_gfx.c"
+    cp "$ROOT/src/retroarch/rgos_gfx.c" "$RA_SRC/gfx/drivers/rgos_gfx.c"
     python3 -I "$ROOT/src/retroarch/patch_retroarch.py" "$RA_SRC"
     git -C "$FCEUMM_SRC" init -q
     git -C "$FCEUMM_SRC" fetch -q --depth 1 "$FCEUMM_URL" "$FCEUMM_REF"
@@ -222,7 +222,7 @@ fetch_sources() {
     git -C "$MGBA_SRC" fetch -q --depth 1 "$MGBA_URL" "$MGBA_REF"
     git -C "$MGBA_SRC" checkout -q FETCH_HEAD
     # libretro/mgba master is now upstream mGBA's CMake tree (no Makefile.libretro); the core is built with
-    # -DBUILD_LIBRETRO=ON by the narc-mgba Buildroot package, so only sanity-check the tree here.
+    # -DBUILD_LIBRETRO=ON by the rgos-mgba Buildroot package, so only sanity-check the tree here.
     [[ -f "$MGBA_SRC/CMakeLists.txt" ]] || { ls -A "$MGBA_SRC" >&2; die "no CMakeLists.txt in the mgba source ($MGBA_URL @ $MGBA_REF)"; }
     grep -q BUILD_LIBRETRO "$MGBA_SRC/CMakeLists.txt" || die "mgba source has no BUILD_LIBRETRO option ($MGBA_URL @ $MGBA_REF)"
     # Game Gear + Master System + Sega Genesis share one Genesis Plus GX libretro core.
@@ -256,7 +256,7 @@ fetch_sources() {
 }
 
 # Buildroot external tree: defconfig + three small packages. Sources are handed in from build.sh
-# (NARC_SRC, NARC_GEN, NARC_RA_SRC, NARC_FCEUMM_SRC) so the pinned, patched trees above are what gets built.
+# (RGOS_SRC, RGOS_GEN, RGOS_RA_SRC, RGOS_FCEUMM_SRC) so the pinned, patched trees above are what gets built.
 write_buildroot_external() {
     log "Copying the Buildroot external tree"
     rm -rf "$EXT"
@@ -264,7 +264,7 @@ write_buildroot_external() {
 }
 
 build_buildroot() {
-    log "Building the NarcOS userland with Buildroot $BUILDROOT_VERSION"
+    log "Building the RG OS userland with Buildroot $BUILDROOT_VERSION"
     local tb="$WORK/dl/buildroot-${BUILDROOT_VERSION}.tar.xz"
     mkdir -p "$WORK/dl"
     [[ -s "$tb" ]] || curl -fL --retry 3 -o "$tb" "$BUILDROOT_URL"
@@ -276,29 +276,29 @@ build_buildroot() {
     tar -xf "$tb" -C "$BR_SRC" --strip-components=1
     export BR2_DL_DIR="${BR2_DL_DIR:-$WORK/dl}"
     local args=(-C "$BR_SRC" "O=$BR_OUT" "BR2_EXTERNAL=$EXT"
-                "NARC_SRC=$ROOT/src" "NARC_GEN=$GEN" "NARC_RA_SRC=$RA_SRC" "NARC_FCEUMM_SRC=$FCEUMM_SRC" "NARC_STELLA2014_SRC=$STELLA_SRC" "NARC_A5200_SRC=$A5200_SRC" "NARC_PROSYSTEM_SRC=$PROSYSTEM_SRC" "NARC_GAMBATTE_SRC=$GAMBATTE_SRC" "NARC_MGBA_SRC=$MGBA_SRC" "NARC_GENESIS_PLUS_GX_SRC=$GENESIS_PLUS_GX_SRC"
-                "NARC_FBA_CPS1_SRC=$CPS1_SRC" "NARC_FBA_CPS2_SRC=$CPS2_SRC" "NARC_FBA_CPS3_SRC=$CPS3_SRC" "NARC_FBNEO_SRC=$FBNEO_SRC"
-                "NARC_DEFS=$NARC_DEFS")
-    make "${args[@]}" narc_defconfig
+                "RGOS_SRC=$ROOT/src" "RGOS_GEN=$GEN" "RGOS_RA_SRC=$RA_SRC" "RGOS_FCEUMM_SRC=$FCEUMM_SRC" "RGOS_STELLA2014_SRC=$STELLA_SRC" "RGOS_A5200_SRC=$A5200_SRC" "RGOS_PROSYSTEM_SRC=$PROSYSTEM_SRC" "RGOS_GAMBATTE_SRC=$GAMBATTE_SRC" "RGOS_MGBA_SRC=$MGBA_SRC" "RGOS_GENESIS_PLUS_GX_SRC=$GENESIS_PLUS_GX_SRC"
+                "RGOS_FBA_CPS1_SRC=$CPS1_SRC" "RGOS_FBA_CPS2_SRC=$CPS2_SRC" "RGOS_FBA_CPS3_SRC=$CPS3_SRC" "RGOS_FBNEO_SRC=$FBNEO_SRC"
+                "RGOS_DEFS=$RGOS_DEFS")
+    make "${args[@]}" rgos_defconfig
     make "${args[@]}"
     local f
-    for f in opt/narc/init opt/narc/bin/narc-launcher opt/narc/bin/retroarch opt/narc/lib/fceumm_libretro.so opt/narc/lib/stella2014_libretro.so opt/narc/lib/a5200_libretro.so opt/narc/lib/prosystem_libretro.so opt/narc/lib/gambatte_libretro.so opt/narc/lib/mgba_libretro.so opt/narc/lib/genesis_plus_gx_libretro.so opt/narc/lib/fbalpha2012_cps1_libretro.so opt/narc/lib/fbalpha2012_cps2_libretro.so opt/narc/lib/fbalpha2012_cps3_libretro.so opt/narc/lib/fbneo_libretro.so opt/narc/etc/retroarch.cfg; do
+    for f in opt/rgos/init opt/rgos/bin/rgos-launcher opt/rgos/bin/retroarch opt/rgos/lib/fceumm_libretro.so opt/rgos/lib/stella2014_libretro.so opt/rgos/lib/a5200_libretro.so opt/rgos/lib/prosystem_libretro.so opt/rgos/lib/gambatte_libretro.so opt/rgos/lib/mgba_libretro.so opt/rgos/lib/genesis_plus_gx_libretro.so opt/rgos/lib/fbalpha2012_cps1_libretro.so opt/rgos/lib/fbalpha2012_cps2_libretro.so opt/rgos/lib/fbalpha2012_cps3_libretro.so opt/rgos/lib/fbneo_libretro.so opt/rgos/etc/retroarch.cfg; do
         [[ -f "$BR_OUT/target/$f" ]] || die "Buildroot did not produce target/$f"
     done
     # the launcher must carry this device's profile: a silent fallback to another one would use the wrong
     # UART/baud/GPIOs and would only show up on the handheld
-    grep -aq "$PROFILE_MARK" "$BR_OUT/target/opt/narc/bin/narc-launcher" ||
-        die "narc-launcher was not built with the $NARC_DEVICE profile ($NARC_DEFS did not reach the compiler)"
-    file_is_aarch64 "$BR_OUT/target/opt/narc/bin/retroarch" || die "RetroArch was not built for aarch64"
-    file_is_aarch64 "$BR_OUT/target/opt/narc/lib/fceumm_libretro.so" || die "fceumm core was not built for aarch64"
-    file_is_aarch64 "$BR_OUT/target/opt/narc/lib/stella2014_libretro.so" || die "stella2014 core was not built for aarch64"
-    file_is_aarch64 "$BR_OUT/target/opt/narc/lib/a5200_libretro.so" || die "a5200 core was not built for aarch64"
-    file_is_aarch64 "$BR_OUT/target/opt/narc/lib/prosystem_libretro.so" || die "prosystem core was not built for aarch64"
-    file_is_aarch64 "$BR_OUT/target/opt/narc/lib/gambatte_libretro.so" || die "gambatte core was not built for aarch64"
-    file_is_aarch64 "$BR_OUT/target/opt/narc/lib/mgba_libretro.so" || die "mgba core was not built for aarch64"
-    file_is_aarch64 "$BR_OUT/target/opt/narc/lib/genesis_plus_gx_libretro.so" || die "Genesis Plus GX core was not built for aarch64"
+    grep -aq "$PROFILE_MARK" "$BR_OUT/target/opt/rgos/bin/rgos-launcher" ||
+        die "rgos-launcher was not built with the $RGOS_DEVICE profile ($RGOS_DEFS did not reach the compiler)"
+    file_is_aarch64 "$BR_OUT/target/opt/rgos/bin/retroarch" || die "RetroArch was not built for aarch64"
+    file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/fceumm_libretro.so" || die "fceumm core was not built for aarch64"
+    file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/stella2014_libretro.so" || die "stella2014 core was not built for aarch64"
+    file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/a5200_libretro.so" || die "a5200 core was not built for aarch64"
+    file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/prosystem_libretro.so" || die "prosystem core was not built for aarch64"
+    file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/gambatte_libretro.so" || die "gambatte core was not built for aarch64"
+    file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/mgba_libretro.so" || die "mgba core was not built for aarch64"
+    file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/genesis_plus_gx_libretro.so" || die "Genesis Plus GX core was not built for aarch64"
     for f in fbalpha2012_cps1 fbalpha2012_cps2 fbalpha2012_cps3 fbneo; do
-        file_is_aarch64 "$BR_OUT/target/opt/narc/lib/${f}_libretro.so" || die "$f core was not built for aarch64"
+        file_is_aarch64 "$BR_OUT/target/opt/rgos/lib/${f}_libretro.so" || die "$f core was not built for aarch64"
     done
 }
 
@@ -311,16 +311,16 @@ stage_rootfs() {
     local T="$BR_OUT/target"
     rm -rf "$ROOTFS"
     mkdir -p "$ROOTFS/bin" "$ROOTFS/lib" "$ROOTFS/etc"
-    cp "$T/opt/narc/bin/retroarch" "$ROOTFS/bin/retroarch"
-    cp "$T/opt/narc/lib/fceumm_libretro.so" "$ROOTFS/lib/"
-    cp "$T/opt/narc/lib/stella2014_libretro.so" "$ROOTFS/lib/"
-    cp "$T/opt/narc/lib/a5200_libretro.so" "$ROOTFS/lib/"
-    cp "$T/opt/narc/lib/prosystem_libretro.so" "$ROOTFS/lib/"
-    cp "$T/opt/narc/lib/gambatte_libretro.so" "$ROOTFS/lib/"
-    cp "$T/opt/narc/lib/mgba_libretro.so" "$ROOTFS/lib/"
-    cp "$T/opt/narc/lib/genesis_plus_gx_libretro.so" "$ROOTFS/lib/"
-    cp "$T/opt/narc/lib/fbalpha2012_cps1_libretro.so" "$T/opt/narc/lib/fbalpha2012_cps2_libretro.so" "$T/opt/narc/lib/fbalpha2012_cps3_libretro.so" "$T/opt/narc/lib/fbneo_libretro.so" "$ROOTFS/lib/"
-    cp "$T/opt/narc/etc/retroarch.cfg" "$ROOTFS/etc/retroarch.cfg"
+    cp "$T/opt/rgos/bin/retroarch" "$ROOTFS/bin/retroarch"
+    cp "$T/opt/rgos/lib/fceumm_libretro.so" "$ROOTFS/lib/"
+    cp "$T/opt/rgos/lib/stella2014_libretro.so" "$ROOTFS/lib/"
+    cp "$T/opt/rgos/lib/a5200_libretro.so" "$ROOTFS/lib/"
+    cp "$T/opt/rgos/lib/prosystem_libretro.so" "$ROOTFS/lib/"
+    cp "$T/opt/rgos/lib/gambatte_libretro.so" "$ROOTFS/lib/"
+    cp "$T/opt/rgos/lib/mgba_libretro.so" "$ROOTFS/lib/"
+    cp "$T/opt/rgos/lib/genesis_plus_gx_libretro.so" "$ROOTFS/lib/"
+    cp "$T/opt/rgos/lib/fbalpha2012_cps1_libretro.so" "$T/opt/rgos/lib/fbalpha2012_cps2_libretro.so" "$T/opt/rgos/lib/fbalpha2012_cps3_libretro.so" "$T/opt/rgos/lib/fbneo_libretro.so" "$ROOTFS/lib/"
+    cp "$T/opt/rgos/etc/retroarch.cfg" "$ROOTFS/etc/retroarch.cfg"
     # shared libraries: everything the binaries need (glibc only), plus the dynamic loader
     local need lib path
     need="$(readelf -d "$ROOTFS/bin/retroarch" "$ROOTFS/lib/fceumm_libretro.so" "$ROOTFS/lib/stella2014_libretro.so" "$ROOTFS/lib/a5200_libretro.so" "$ROOTFS/lib/prosystem_libretro.so" "$ROOTFS/lib/gambatte_libretro.so" "$ROOTFS/lib/mgba_libretro.so" "$ROOTFS/lib/genesis_plus_gx_libretro.so" \
@@ -351,11 +351,11 @@ stage_rootfs() {
 }
 
 build_ramdisk() {
-    log "Packing the ramdisk (/init + narc-launcher, both built by Buildroot)"
+    log "Packing the ramdisk (/init + rgos-launcher, both built by Buildroot)"
     local rdx="$WORK/ramdisk-extra"
     rm -rf "$rdx"
     mkdir -p "$rdx/bin"
-    cp "$BR_OUT/target/opt/narc/bin/narc-launcher" "$rdx/bin/narc-launcher"
+    cp "$BR_OUT/target/opt/rgos/bin/rgos-launcher" "$rdx/bin/rgos-launcher"
     # Knulli's own kernel modules (display, input, ...): /init loads whatever is in /lib/modules
     local kargs=()
     if [[ -n "${KMODS_DIR:-}" ]]; then
@@ -363,8 +363,8 @@ build_ramdisk() {
         for d in $KMODS_DIR; do kargs+=(--extra-dir "$d"); done    # space separated list allowed
     fi
     python3 -I "$TOOLS/knulli_tool.py" kmods --knulli-dir "$KNULLI_DIR" --output "$rdx" "${kargs[@]}"
-    cp "$BR_OUT/target/opt/narc/init" "$WORK/init"
-    if [[ "$NARC_DEVICE" == tsps ]]; then RD_MAX="${RD_MAX:-48000000}"; else RD_MAX="${RD_MAX:-3850000}"; fi   # S: boot partition is sized to fit
+    cp "$BR_OUT/target/opt/rgos/init" "$WORK/init"
+    if [[ "$RGOS_DEVICE" == tsps ]]; then RD_MAX="${RD_MAX:-48000000}"; else RD_MAX="${RD_MAX:-3850000}"; fi   # S: boot partition is sized to fit
     python3 -I "$TOOLS/knulli_tool.py" cpio --init "$WORK/init" --extra "$rdx" --output "$RD_FILE"
     if (( $(stat -c %s "$RD_FILE") > RD_MAX )) && [[ -d "$rdx/lib/modules" ]]; then
         # the Smart Pro's boot partition is only 15 MiB: Knulli's modules must not push the boot.img out of it
@@ -412,23 +412,23 @@ assemble_image() {
         --ramdisk "$RD_FILE" \
         --cmdline "$CMDLINE" --merge-cmdline "$CMDLINE_MERGE" \
         --output "$OUT/boot.img"
-    local img="$OUT/NarcOS-${DEVICE}.img"
+    local img="$OUT/RG OS-${DEVICE}.img"
     python3 -I "$TOOLS/knulli_tool.py" assemble \
         --knulli-dir "$KNULLI_DIR" --boot "$OUT/boot.img" --output "$img" \
         --boot-fs "$BOOT_FS" --mmc-dev "$BOOT_MMC" --payload "$PAYLOAD_FILE" \
         --payload-part "$PAYLOAD_PART" --ramdisk "$RD_FILE" \
-        --compact "$([[ $NARC_DEVICE == tsps ]] && echo 1 || echo 0)"
+        --compact "$([[ $RGOS_DEVICE == tsps ]] && echo 1 || echo 0)"
     gzip -f -6 "$img"
     (cd "$OUT" && sha256sum -- *.img.gz boot.img > SHA256SUMS)
     log "Done. Artifacts in $OUT:"
     ls -lh "$OUT"
     echo
-    echo "Flash with: gzip -dc $OUT/NarcOS-${DEVICE}.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress"
+    echo "Flash with: gzip -dc $OUT/RG OS-${DEVICE}.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress"
 }
 
 device_notice() {
-    log "Device $DEVICE: launcher profile '$NARC_DEVICE', Knulli SoC '$KNULLI_SOC', console $CON_TTY"
-    if [[ "$NARC_DEVICE" == tsps ]]; then
+    log "Device $DEVICE: launcher profile '$RGOS_DEVICE', Knulli SoC '$KNULLI_SOC', console $CON_TTY"
+    if [[ "$RGOS_DEVICE" == tsps ]]; then
         cat >&2 <<'EOT'
 note: the TrimUI Smart Pro S profile has not been run on hardware. Knulli itself ships the Smart Pro S as an
       early release, and the pad UART order, the +5 V GPIO and the display rotation are best guesses. If the

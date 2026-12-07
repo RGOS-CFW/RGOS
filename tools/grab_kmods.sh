@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# grab_kmods.sh - copy the kernel modules out of a Knulli card/image so that NarcOS can load the display driver.
+# grab_kmods.sh - copy the kernel modules out of a Knulli card/image so that RG OS can load the display driver.
 #
 #   sudo tools/grab_kmods.sh <knulli.img | /dev/sdX> <output dir>
 #   KMODS_DIR=<output dir> DEVICE=trimui-smart-pro-s ./build.sh
 #
 # Knulli's root file system is a squashfs file on its big first FAT/ext partition. On the Smart Pro S the
-# display stack is probably built as modules that live there, not in the ramdisk, so NarcOS needs its own copy.
+# display stack is probably built as modules that live there, not in the ramdisk, so RG OS needs its own copy.
 # Linux only; needs: losetup, mount, find, and `unsquashfs` (apt install squashfs-tools).
 # NOT RUN AGAINST A REAL KNULLI S IMAGE: the paths are found with `find`, not assumed. If it reports nothing, run
 # it with DEBUG=1 and paste the output.

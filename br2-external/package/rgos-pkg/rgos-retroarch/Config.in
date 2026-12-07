@@ -1,0 +1,4 @@
+config BR2_PACKAGE_RGOS_RETROARCH
+	bool "rgos-retroarch"
+	help
+	  RetroArch with the rgos framebuffer driver

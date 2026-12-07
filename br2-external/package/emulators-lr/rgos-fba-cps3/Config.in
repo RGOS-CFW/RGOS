@@ -1,0 +1,4 @@
+config BR2_PACKAGE_RGOS_FBA_CPS3
+	bool "rgos-fba-cps3"
+	help
+	  FBAlpha 2012 Capcom CP System III libretro core

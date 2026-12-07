@@ -1,0 +1,4 @@
+config BR2_PACKAGE_RGOS_GAMBATTE
+	bool "rgos-gambatte"
+	help
+	  Gambatte libretro core (Game Boy and Game Boy Color)

@@ -1,4 +1,0 @@
-config BR2_PACKAGE_NARC_FCEUMM
-	bool "narc-fceumm"
-	help
-	  fceumm NES libretro core

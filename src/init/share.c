@@ -36,7 +36,7 @@
 
 #define SEC 512u
 #define MIB (1ULL << 20)
-#define LOG(fmt, ...) do { printf("NarcOS: share: " fmt "\n", ##__VA_ARGS__); fflush(stdout); } while (0)
+#define LOG(fmt, ...) do { printf("RG OS: share: " fmt "\n", ##__VA_ARGS__); fflush(stdout); } while (0)
 
 static uint32_t g32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint64_t g64(const uint8_t *p) { return g32(p) | (uint64_t)g32(p + 4) << 32; }

@@ -1,13 +1,13 @@
 /* device.h - per-device hardware profile for the launcher. build.sh picks one with
- *   -DNARC_DEVICE_TSP    TrimUI Smart Pro   (Allwinner A133, TG5040)   - the default
- *   -DNARC_DEVICE_TSPS   TrimUI Smart Pro S (Allwinner T527/A523, TG5050)
+ *   -DRGOS_DEVICE_TSP    TrimUI Smart Pro   (Allwinner A133, TG5040)   - the default
+ *   -DRGOS_DEVICE_TSPS   TrimUI Smart Pro S (Allwinner T527/A523, TG5050)
  *
  * DEV_STICK_INV is a bitmask of the stick axes that are mirrored by default (bit 0 left X, 1 left Y, 2 right X,
  * 3 right Y). The MCU reports the sticks mirrored left/right (up/down is correct), so only the two X axes are
- * flipped. narc.stickinv= replaces it (narc.stickinv=none turns every flip off).
+ * flipped. rgos.stickinv= replaces it (rgos.stickinv=none turns every flip off).
  *
  * Everything here can be overridden at boot from the kernel command line (see launcher.c,
- * config_load): narc.padl= narc.padr= narc.baud= narc.pwr= narc.tz= narc.rot= narc.fb=
+ * config_load): rgos.padl= rgos.padr= rgos.baud= rgos.pwr= rgos.tz= rgos.rot= rgos.fb=
  *
  * Provenance of the Smart Pro S values (nothing here has been run on the device yet):
  *  - pad MCUs on uart5/uart7, 9600 baud: linux-sunxi.org + the Smart Pro S mainline bring-up notes.
@@ -21,12 +21,12 @@
  *    portrait 720x1280 surface with a 2880 byte pitch (Knulli issue #121), so the launcher draws
  *    into it as a portrait panel, exactly like the Smart Pro.
  */
-#ifndef NARC_DEVICE_H
-#define NARC_DEVICE_H
+#ifndef RGOS_DEVICE_H
+#define RGOS_DEVICE_H
 
 #include <termios.h>
 
-#if defined(NARC_DEVICE_TSPS)
+#if defined(RGOS_DEVICE_TSPS)
 
 #define DEV_NAME          "TSPS"
 #define DEV_PADL          "ttyAS7"
@@ -39,7 +39,7 @@
 #define DEV_STICK_INV     0x5               /* LX and RX: reported mirrored left/right */
 #define DEV_PAYLOAD_PART  "userdata"        /* boot-resource is Knulli's own boot data on this board: leave it alone */
 
-#else  /* NARC_DEVICE_TSP */
+#else  /* RGOS_DEVICE_TSP */
 
 #define DEV_NAME          "TSP"
 #define DEV_PADL          "ttyS4"

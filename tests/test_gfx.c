@@ -1,4 +1,4 @@
-/* Host test for src/retroarch/narc_gfx.c: renders a frame into a fake framebuffer for every
+/* Host test for src/retroarch/rgos_gfx.c: renders a frame into a fake framebuffer for every
  * rotation and compares each pixel with the launcher's logical->physical mapping (lput).
  *   build: see tests/run.sh */
 #define _GNU_SOURCE
@@ -17,7 +17,7 @@ typedef struct { void *m[26]; } video_poke_interface_t;
 typedef struct { void *init, *frame, *set_nonblock_state, *alive, *focus, *suppress_screensaver, *has_windowed,
    *set_shader, *free; const char *ident; void *set_viewport, *set_rotation, *viewport_info, *read_viewport,
    *get_poke_interface, *wrap_type_to_enum, *shader_load_begin, *shader_load_step; } video_driver_t;
-extern video_driver_t video_narc;
+extern video_driver_t video_rgos;
 typedef void *(*init_fn)(const video_info_t *);
 typedef int (*frame_fn)(void *, const void *, unsigned, uint64_t, unsigned, const char *, video_frame_info_t *);
 typedef void (*free_fn)(void *);
@@ -66,12 +66,12 @@ static void run(const char *name, int xres, int yres, int yvirt, int line, const
     sc.xres = xres; sc.yres = yres; sc.yvirt = yvirt; sc.line = line;
     size_t len = (size_t)line * yvirt;
     free(fbmem); fbmem = malloc(len); memset(fbmem, 0xAB, len);
-    if (gfb) setenv("NARC_FB", gfb, 1); else unsetenv("NARC_FB");
-    setenv("NARC_ASPECT", "1.3333", 1);                 /* 4:3 content: pillarboxed, tests dx0/dy0 too */
+    if (gfb) setenv("RGOS_FB", gfb, 1); else unsetenv("RGOS_FB");
+    setenv("RGOS_ASPECT", "1.3333", 1);                 /* 4:3 content: pillarboxed, tests dx0/dy0 too */
     video_info_t vi = {1};
-    void *g = ((init_fn)video_narc.init)(&vi);
+    void *g = ((init_fn)video_rgos.init)(&vi);
     if (!g) { check(0, name); return; }
-    ((frame_fn)video_narc.frame)(g, src, SW | (SH << 16), 0, SW * 4, NULL, NULL);
+    ((frame_fn)video_rgos.frame)(g, src, SW | (SH << 16), 0, SW * 4, NULL, NULL);
 
     int lw = (rot == 90 || rot == 270) ? h : w, lh = (rot == 90 || rot == 270) ? w : h;
     int dh = lh, dw = (int)(dh * 1.3333f + 0.5f);
@@ -93,16 +93,16 @@ static void run(const char *name, int xres, int yres, int yvirt, int line, const
     for (size_t i = page; i < len; i++) if (fbmem[i] != 0xAB) { clobber = 1; break; }
     char buf[160]; snprintf(buf, sizeof buf, "%s (rot %d, %d borders px)", name, rot, borders);
     check(errs == 0 && !clobber, buf);
-    ((free_fn)video_narc.free)(g);
+    ((free_fn)video_rgos.free)(g);
 }
 
 int main(void)
 {
     for (int i = 0; i < SW * SH; i++) src[i] = 0x010203 * (i + 1) + 0x101010;   /* distinct colours */
 
-    /* the Smart Pro: fbdev already reports the portrait panel, no NARC_FB -> rotate 90 as before */
-    run("TSP legacy path: fbdev 720x1280, no NARC_FB", 720, 1280, 2560, 2880, NULL, 720, 1280, 2880, 90);
-    run("TSP via NARC_FB=720x1280:2880:90", 720, 1280, 2560, 2880, "720x1280:2880:90", 720, 1280, 2880, 90);
+    /* the Smart Pro: fbdev already reports the portrait panel, no RGOS_FB -> rotate 90 as before */
+    run("TSP legacy path: fbdev 720x1280, no RGOS_FB", 720, 1280, 2560, 2880, NULL, 720, 1280, 2880, 90);
+    run("TSP via RGOS_FB=720x1280:2880:90", 720, 1280, 2560, 2880, "720x1280:2880:90", 720, 1280, 2880, 90);
 
     /* the Smart Pro S: fbdev says 1280x720 / virtual 1440 / line 5120, panel scans portrait memory */
     run("TSPS portrait surface, rot 90", 1280, 720, 1440, 5120, "720x1280:2880:90", 720, 1280, 2880, 90);
@@ -112,15 +112,15 @@ int main(void)
     run("landscape, rot 0", 1280, 720, 1440, 5120, "1280x720:5120:0", 1280, 720, 5120, 0);
     run("landscape, rot 180", 1280, 720, 1440, 5120, "1280x720:5120:180", 1280, 720, 5120, 180);
 
-    /* without NARC_FB the reported geometry is used (landscape, rot 0) */
-    run("no NARC_FB, landscape fbdev", 1280, 720, 1440, 5120, NULL, 1280, 720, 5120, 0);
+    /* without RGOS_FB the reported geometry is used (landscape, rot 0) */
+    run("no RGOS_FB, landscape fbdev", 1280, 720, 1440, 5120, NULL, 1280, 720, 5120, 0);
 
-    /* a NARC_FB that does not fit the mapping, or is malformed, is ignored */
-    run("NARC_FB page larger than the mapping -> ignored", 1280, 720, 720, 5120, "720x1300:2880:90", 1280, 720, 5120, 0);
-    run("NARC_FB exactly fills a single-page mapping -> accepted", 1280, 720, 720, 5120, "720x1280:2880:90", 720, 1280, 2880, 90);
-    run("NARC_FB too big (2nd) -> ignored", 1280, 720, 720, 5120, "1300x1300:5200:0", 1280, 720, 5120, 0);
-    run("NARC_FB malformed -> ignored", 1280, 720, 1440, 5120, "garbage", 1280, 720, 5120, 0);
-    run("NARC_FB bad rotation -> ignored", 1280, 720, 1440, 5120, "720x1280:2880:45", 1280, 720, 5120, 0);
+    /* a RGOS_FB that does not fit the mapping, or is malformed, is ignored */
+    run("RGOS_FB page larger than the mapping -> ignored", 1280, 720, 720, 5120, "720x1300:2880:90", 1280, 720, 5120, 0);
+    run("RGOS_FB exactly fills a single-page mapping -> accepted", 1280, 720, 720, 5120, "720x1280:2880:90", 720, 1280, 2880, 90);
+    run("RGOS_FB too big (2nd) -> ignored", 1280, 720, 720, 5120, "1300x1300:5200:0", 1280, 720, 5120, 0);
+    run("RGOS_FB malformed -> ignored", 1280, 720, 1440, 5120, "garbage", 1280, 720, 5120, 0);
+    run("RGOS_FB bad rotation -> ignored", 1280, 720, 1440, 5120, "720x1280:2880:45", 1280, 720, 5120, 0);
 
     printf("%s\n", bad ? "FAILED" : "all passed");
     return bad != 0;

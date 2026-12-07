@@ -1,4 +1,0 @@
-config BR2_PACKAGE_NARC_GAMBATTE
-	bool "narc-gambatte"
-	help
-	  Gambatte libretro core (Game Boy and Game Boy Color)

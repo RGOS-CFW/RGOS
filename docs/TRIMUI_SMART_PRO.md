@@ -1,6 +1,6 @@
 # TrimUI Smart Pro (A133, TG5040) support
 
-The Smart Pro is NarcOS's default device. It uses the same build as the Smart Pro S
+The Smart Pro is RG OS's default device. It uses the same build as the Smart Pro S
 (see [TRIMUI_SMART_PRO_S.md](TRIMUI_SMART_PRO_S.md)), with the `tsp` launcher profile.
 
 ```
@@ -8,18 +8,18 @@ The Smart Pro is NarcOS's default device. It uses the same build as the Smart Pr
 DEVICE=trimui-smart-pro ./build.sh      # same thing, explicit
 ```
 
-In CI, pick `trimui-smart-pro` in the **Build NARC image** workflow (it is the default choice).
-The result is `out/NarcOS-trimui-smart-pro.img.gz`.
+In CI, pick `trimui-smart-pro` in the **Build RGOS image** workflow (it is the default choice).
+The result is `out/RG OS-trimui-smart-pro.img.gz`.
 
 ## What the image is
 
-NarcOS does not ship its own kernel. The build takes the boot files from Knulli's official
-Smart Pro image (`knulli-a133-trimui-smart-pro-scarab-<tag>.img.gz`) and puts NarcOS on top:
+RG OS does not ship its own kernel. The build takes the boot files from Knulli's official
+Smart Pro image (`knulli-a133-trimui-smart-pro-scarab-<tag>.img.gz`) and puts RG OS on top:
 
 | Part | Where it comes from |
 |---|---|
 | boot0 + boot_package (U-Boot, device tree), GPT | Knulli image, copied unchanged |
-| `boot.img`: vendor BSP kernel + DTB | Knulli image; NarcOS replaces the ramdisk and the kernel command line |
+| `boot.img`: vendor BSP kernel + DTB | Knulli image; RG OS replaces the ramdisk and the kernel command line |
 | U-Boot environment | Knulli image (`BOOT_FS=raw`, default) or patched to `fatload` (`BOOT_FS=fat`) |
 | `/init`, launcher | built by Buildroot (static aarch64), packed as the `boot.img` ramdisk |
 | RetroArch + NES (fceumm) and Atari 2600 (stella2014) and Atari 5200 (a5200) and Atari 7800 (prosystem) and Game Boy / Game Boy Color (gambatte) and Game Boy Advance (mgba) and Capcom CPS1/CPS2/CPS3 (fbalpha2012_cps1/2/3) and FinalBurn Neo (fbneo) cores | built by Buildroot, stored raw at the start of the old `boot-resource` partition |
@@ -31,7 +31,7 @@ the workflow inputs.
 ## Flash it
 
 ```
-gzip -dc out/NarcOS-trimui-smart-pro.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+gzip -dc out/RG OS-trimui-smart-pro.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
 ```
 
 Replace `/dev/sdX` with the SD card (check with `lsblk`; `dd` overwrites whatever you point it
@@ -39,7 +39,7 @@ at). Put the card in the Smart Pro and power on.
 
 ## First boot
 
-1. A NarcOS splash shows for about 5 seconds, then the home screen: **Games**, **Settings**,
+1. A RG OS splash shows for about 5 seconds, then the home screen: **Games**, **Settings**,
    **Restart**, **Power off**. A clock is shown in the top left.
 2. On the first boot only, `/init` creates an empty exFAT partition named **SHARE** in the space
    behind the shrunk Knulli partitions (`boot-resource` and `userdata` are cut to 64 MiB each).
@@ -105,15 +105,15 @@ when you build (space separated, all optional):
 
 | Flag | Effect |
 |---|---|
-| `narc.padl=` / `narc.padr=` | serial device (node name only, e.g. `ttyS4`) of the left / right pad |
-| `narc.baud=` | pin the pad baud rate (also disables any fallback) |
-| `narc.pwr=` | GPIOs to set before the pads open, e.g. `110,114,243:in,107`; an empty value touches no GPIO |
-| `narc.rot=0\|90\|180\|270` | display rotation |
-| `narc.fb=portrait\|native` | how to treat the framebuffer geometry |
-| `narc.tz=` | default POSIX time zone for the clock, e.g. `AST4ADT,M3.2.0,M11.1.0` (default UTC); a zone chosen in Settings overrides it |
+| `rgos.padl=` / `rgos.padr=` | serial device (node name only, e.g. `ttyS4`) of the left / right pad |
+| `rgos.baud=` | pin the pad baud rate (also disables any fallback) |
+| `rgos.pwr=` | GPIOs to set before the pads open, e.g. `110,114,243:in,107`; an empty value touches no GPIO |
+| `rgos.rot=0\|90\|180\|270` | display rotation |
+| `rgos.fb=portrait\|native` | how to treat the framebuffer geometry |
+| `rgos.tz=` | default POSIX time zone for the clock, e.g. `AST4ADT,M3.2.0,M11.1.0` (default UTC); a zone chosen in Settings overrides it |
 
 ```
-CMDLINE="console=ttyS0,115200 console=tty0 loglevel=4 panic=0 rdinit=/init narc.tz=AST4ADT,M3.2.0,M11.1.0" ./build.sh
+CMDLINE="console=ttyS0,115200 console=tty0 loglevel=4 panic=0 rdinit=/init rgos.tz=AST4ADT,M3.2.0,M11.1.0" ./build.sh
 ```
 
 Overrides in effect are announced on the diagnostics line on the Games screens
@@ -127,11 +127,11 @@ been set (anything before 2026-01-01), it shows `--:--` instead of a wrong time.
 Set the timezone on the handheld: **Settings → General → Timezone**, pick a zone and press **A**.
 The list covers common zones from Hawaii to New Zealand (with daylight saving where it applies);
 the clock changes immediately. The choice is stored on the SHARE partition in
-`config/narc.cfg` (`tz=<POSIX TZ string>`), so it survives reboots and re-flashing. If SHARE is not
+`config/rgos.cfg` (`tz=<POSIX TZ string>`), so it survives reboots and re-flashing. If SHARE is not
 mounted the zone still applies, but only until the next reboot, and the screen says so.
 
-Zone precedence: the saved choice, else `narc.tz=` on the kernel command line, else UTC. A custom
-zone not in the list can be set by editing `config/narc.cfg` or via `narc.tz`; the General page
+Zone precedence: the saved choice, else `rgos.tz=` on the kernel command line, else UTC. A custom
+zone not in the list can be set by editing `config/rgos.cfg` or via `rgos.tz`; the General page
 then shows `TIMEZONE: CUSTOM`.
 
 ## Favorites and history
@@ -156,7 +156,7 @@ green with a bolt while charging or full.
 
 ## Diagnostics
 
-The on-screen diagnostics block is disabled by default (build the launcher with `-DNARC_DIAG` to
+The on-screen diagnostics block is disabled by default (build the launcher with `-DRGOS_DIAG` to
 show it). When enabled, the screens print it at the bottom: device profile and framebuffer
 geometry, the open serial ports with their role (`L` left pad, `R` right pad, `C` console, `M`
 monitor only), per-port byte counts with the last 8 bytes, and the evdev input devices. The
@@ -166,11 +166,11 @@ launcher also logs its serial status about once a second on the debug UART.
 
 * **Black screen**: the framebuffer never appeared; use the debug UART header (115200 8N1).
 * **Buttons do nothing, `RX 0` on both pad ports**: the pad MCUs are not powered; check
-  `narc.pwr`.
+  `rgos.pwr`.
 * **Buttons do nothing, `RX` grows**: wrong baud or frame format; look at the last 8 bytes on the
   diagnostics line (valid frames start with `FF` and end with `FE`).
-* **Left and right pad swapped** (face buttons move the cursor): `narc.padl=ttyS3 narc.padr=ttyS4`.
-* **Picture sheared or upside down**: try `narc.rot=270`, or `narc.fb=native`.
+* **Left and right pad swapped** (face buttons move the cursor): `rgos.padl=ttyS3 rgos.padr=ttyS4`.
+* **Picture sheared or upside down**: try `rgos.rot=270`, or `rgos.fb=native`.
 * **`build.sh` stops in the `fetch` step**: the Knulli release or codename does not match an
   existing asset; check `KNULLI_TAG` / `KNULLI_CODENAME` against Knulli's releases page.
 * **Games screen says `NO PAYLOAD ON SD CARD` / `PAYLOAD PARTITION NOT FOUND`**: the card was not
@@ -195,7 +195,7 @@ Both sticks are supported (left MCU = left stick, right MCU = right stick). They
 games the left stick doubles as the D-pad while the right stick is a plain analog axis. Leave the sticks
 untouched for the first seconds after power-on: the resting position is measured then. The byte layout of the
 stick values in the MCU frame is assumed (`xH xL yH yL`, 16-bit big-endian) and unverified; the diagnostics
-screen shows a `STICK` line, and `narc.stick=be16|le16|hi8|lo8|off` / `narc.stickinv=lx,ly,rx,ry` on the kernel
+screen shows a `STICK` line, and `rgos.stick=be16|le16|hi8|lo8|off` / `rgos.stickinv=lx,ly,rx,ry` on the kernel
 command line change the layout or flip axes (see `TRIMUI_SMART_PRO_S.md`).
 
 ## Logs
@@ -203,7 +203,7 @@ command line change the layout or flip axes (see `TRIMUI_SMART_PRO_S.md`).
 Once the SHARE partition is mounted (the first time you open Games), the launcher writes two plain-text
 logs to `logs/` on SHARE, readable on a PC:
 
-- `narc.log`: launcher events. Every game start (system, ROM, core), why a start failed (payload
+- `rgos.log`: launcher events. Every game start (system, ROM, core), why a start failed (payload
   missing or bad, core or `/bin/retroarch` missing, fork error, no `/dev/uinput`), and how each game
   ended: exit code (126 = exec failed, 127 = library or symbol missing), the signal if it crashed, or
   "killed by the launcher", plus how long it ran.

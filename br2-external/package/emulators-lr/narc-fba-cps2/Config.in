@@ -1,4 +1,0 @@
-config BR2_PACKAGE_NARC_FBA_CPS2
-	bool "narc-fba-cps2"
-	help
-	  FBAlpha 2012 Capcom CP System II libretro core

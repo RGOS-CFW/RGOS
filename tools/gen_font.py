@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 FONTDIR = sys.argv[1] if len(sys.argv) > 1 else "/usr/share/fonts/opentype/inter"
 ASCII = "".join(chr(c) for c in range(32, 127))
-DISPLAY = " NarcOS."          # the big wordmark only needs these glyphs
+DISPLAY = " RG OS."          # the big wordmark only needs these glyphs
 
 # (face id, file, pixel size, charset). The launcher asks for a size at 720 px screen height
 # and takes the nearest one of the same face, so list every size it uses.

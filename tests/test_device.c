@@ -1,6 +1,6 @@
 /* Host tests for the device-profile logic in launcher.c: kernel cmdline overrides, the baud
  * fallback (on a real pty) and the framebuffer geometry probe.
- *   gcc [-DNARC_DEVICE_TSPS] -Isrc/common -o /tmp/t tests/test_device.c -lm && /tmp/t
+ *   gcc [-DRGOS_DEVICE_TSPS] -Isrc/common -o /tmp/t tests/test_device.c -lm && /tmp/t
  * launcher.c is included so its static functions can be called; its main() is renamed. */
 #define _GNU_SOURCE
 #define main launcher_main
@@ -22,19 +22,19 @@ int main(void)
     char v[32];
 
     /* --- cmdline parsing --- */
-    check(cmdline_find("a=1 narc.rot=270 b=2", "narc.rot", v, sizeof v) && !strcmp(v, "270"), "cmdline: key found");
-    check(!cmdline_find("a=1 xnarc.rot=270", "narc.rot", v, sizeof v), "cmdline: key must match a whole token");
-    check(!cmdline_find("narc.rot270", "narc.rot", v, sizeof v), "cmdline: token without '=' ignored");
+    check(cmdline_find("a=1 rgos.rot=270 b=2", "rgos.rot", v, sizeof v) && !strcmp(v, "270"), "cmdline: key found");
+    check(!cmdline_find("a=1 xrgos.rot=270", "rgos.rot", v, sizeof v), "cmdline: key must match a whole token");
+    check(!cmdline_find("rgos.rot270", "rgos.rot", v, sizeof v), "cmdline: token without '=' ignored");
     check(is_dev_name("ttyAS5") && !is_dev_name("../sda") && !is_dev_name("") && !is_dev_name("0123456789abcdef"),
           "dev name validation (no paths, max 15)");
 
     /* --- overrides --- */
-    cmdline_override = "console=tty0 narc.padl=ttyAS5 narc.padr=ttyAS7 narc.baud=19200";
+    cmdline_override = "console=tty0 rgos.padl=ttyAS5 rgos.padr=ttyAS7 rgos.baud=19200";
     config_load();
-    check(!strcmp(pad_dev[0], "/dev/ttyAS5") && !strcmp(pad_dev[1], "/dev/ttyAS7"), "narc.padl/padr swap the pad ports");
+    check(!strcmp(pad_dev[0], "/dev/ttyAS5") && !strcmp(pad_dev[1], "/dev/ttyAS7"), "rgos.padl/padr swap the pad ports");
     check(role_for("/dev/ttyAS5") == R_PADL && role_for("/dev/ttyAS7") == R_PADR, "role_for follows the override");
-    check(pad_baud == B19200 && pad_baud_alt == 0, "narc.baud fixes the rate and disables the fallback");
-    cmdline_override = "narc.padl=../../etc/x narc.baud=1234";
+    check(pad_baud == B19200 && pad_baud_alt == 0, "rgos.baud fixes the rate and disables the fallback");
+    cmdline_override = "rgos.padl=../../etc/x rgos.baud=1234";
     config_load();
     check(!strcmp(pad_dev[0], "/dev/ttyAS5") && pad_baud == B19200, "invalid override values are ignored");
     /* --- clock --- */
@@ -44,20 +44,20 @@ int main(void)
         check(!strcmp(c, "--:--"), "clock: unset time (1970) shows --:--");
         clock_fmt(CLOCK_VALID_T - 1, c, sizeof c);
         check(!strcmp(c, "--:--"), "clock: just before the validity limit shows --:--");
-        cmdline_override = "narc.tz=UTC0";
+        cmdline_override = "rgos.tz=UTC0";
         config_load();
         clock_fmt(1782909296, c, sizeof c);               /* 2026-07-01 12:34:56 UTC */
         check(!strcmp(c, "12:34"), "clock: 24 h HH:MM");
-        cmdline_override = "narc.tz=AST4ADT,M3.2.0,M11.1.0";
+        cmdline_override = "rgos.tz=AST4ADT,M3.2.0,M11.1.0";
         config_load();
         clock_fmt(1782909296, c, sizeof c);               /* summer: ADT = UTC-3 */
-        check(!strcmp(c, "09:34"), "clock: narc.tz POSIX zone with DST, no tzdata needed");
+        check(!strcmp(c, "09:34"), "clock: rgos.tz POSIX zone with DST, no tzdata needed");
         clock_fmt(1796128496, c, sizeof c);               /* 2026-12-01 12:34:56 UTC, winter: AST = UTC-4 */
-        check(!strcmp(c, "08:34"), "clock: narc.tz winter time");
-        cmdline_override = "narc.tz=../../etc/x;rm";
+        check(!strcmp(c, "08:34"), "clock: rgos.tz winter time");
+        cmdline_override = "rgos.tz=../../etc/x;rm";
         config_load();
         clock_fmt(1782909296, c, sizeof c);
-        check(!strcmp(c, "09:34"), "clock: invalid narc.tz value ignored (previous zone kept)");
+        check(!strcmp(c, "09:34"), "clock: invalid rgos.tz value ignored (previous zone kept)");
         cmdline_override = "";
     }
     /* --- Settings > General > Timezone --- */
@@ -100,7 +100,7 @@ int main(void)
         check(tz_index() == -1, "tz_index: custom string = -1");
 
         /* save / load on a scratch directory standing in for SHARE */
-        char dir[] = "/tmp/narc_cfg_XXXXXX";
+        char dir[] = "/tmp/rgos_cfg_XXXXXX";
         check(mkdtemp(dir) != NULL, "tmp dir for the config test");
         char cd[64]; snprintf(cd, sizeof cd, "%s/config", dir);
         cfg_dir = cd;
@@ -113,9 +113,9 @@ int main(void)
         check(tz_loaded && !strcmp(tz_cur, "AST4ADT,M3.2.0,M11.1.0"), "tz_load: restores the saved zone");
         clock_fmt(1782909296, c, sizeof c);
         check(!strcmp(c, "09:34"), "tz_load: the restored zone is in effect");
-        char f[96]; snprintf(f, sizeof f, "%s/narc.cfg.tmp", cd);
+        char f[96]; snprintf(f, sizeof f, "%s/rgos.cfg.tmp", cd);
         check(access(f, F_OK) != 0, "tz_save: no temp file left behind");
-        snprintf(f, sizeof f, "%s/narc.cfg", cd);
+        snprintf(f, sizeof f, "%s/rgos.cfg", cd);
         FILE *fp = fopen(f, "w"); fputs("tz=../../evil;x\nother=1\n", fp); fclose(fp);
         tz_apply("UTC0"); tz_loaded = 0; tz_load();
         check(tz_loaded && !strcmp(tz_cur, "UTC0"), "tz_load: invalid saved value ignored");
@@ -131,7 +131,7 @@ int main(void)
         check(strstr(status_msg, "Not saved") && !strcmp(tz_cur, "UTC0"), "tz_choose: still applies when SHARE is missing");
         /* --- Settings > Controller: flip X / Y --- */
         share_mounted = 1; tz_loaded = 1; tz_user = 0; flip_x = flip_y = 0;
-        snprintf(f, sizeof f, "%s/narc.cfg", cd); unlink(f);
+        snprintf(f, sizeof f, "%s/rgos.cfg", cd); unlink(f);
         ctl_toggle(0);
         check(flip_x == 1 && flip_y == 0 && !strcmp(status_msg, "Saved"), "controller: X flip toggles on and saves");
         fp = fopen(f, "r"); char cfgtxt[128] = ""; if (fp) { size_t r = fread(cfgtxt, 1, sizeof cfgtxt - 1, fp); cfgtxt[r] = 0; fclose(fp); }
@@ -199,7 +199,7 @@ int main(void)
             ports[0] = saved0; ports[1] = saved1; nports = saved_n;
         }
         flip_x = flip_y = 0; tz_user = 0;
-        snprintf(f, sizeof f, "%s/narc.cfg", cd); unlink(f); rmdir(cd); rmdir(dir);
+        snprintf(f, sizeof f, "%s/rgos.cfg", cd); unlink(f); rmdir(cd); rmdir(dir);
         cfg_dir = "/share/config";
         tz_apply("UTC0");
     }
@@ -303,19 +303,19 @@ int main(void)
 #else
     check(npwr == 4 && pwr_num[0] == 110 && pwr_num[2] == 243 && pwr_val[2] == -1, "TSP default: GPIOs 110/114/243(in)/107 as before");
 #endif
-    cmdline_override = "narc.pwr=335,12:0,13:in,14:1";
+    cmdline_override = "rgos.pwr=335,12:0,13:in,14:1";
     config_load();
     check(npwr == 4 && pwr_num[0] == 335 && pwr_val[0] == 1 && pwr_num[1] == 12 && pwr_val[1] == 0 &&
-          pwr_num[2] == 13 && pwr_val[2] == -1 && pwr_num[3] == 14 && pwr_val[3] == 1, "narc.pwr=N, N:0, N:in, N:1");
-    cmdline_override = "narc.pwr=";
+          pwr_num[2] == 13 && pwr_val[2] == -1 && pwr_num[3] == 14 && pwr_val[3] == 1, "rgos.pwr=N, N:0, N:in, N:1");
+    cmdline_override = "rgos.pwr=";
     config_load();
-    check(npwr == 0, "narc.pwr= (empty) touches no GPIO");
-    cmdline_override = "narc.pwr=abc,12x,-5,99999,7:maybe,8";
+    check(npwr == 0, "rgos.pwr= (empty) touches no GPIO");
+    cmdline_override = "rgos.pwr=abc,12x,-5,99999,7:maybe,8";
     config_load();
-    check(npwr == 1 && pwr_num[0] == 8 && pwr_val[0] == 1, "narc.pwr ignores junk entries, keeps valid ones");
-    cmdline_override = "narc.pwr=1,2,3,4,5,6,7,8,9,10,11";
+    check(npwr == 1 && pwr_num[0] == 8 && pwr_val[0] == 1, "rgos.pwr ignores junk entries, keeps valid ones");
+    cmdline_override = "rgos.pwr=1,2,3,4,5,6,7,8,9,10,11";
     config_load();
-    check(npwr == MAX_PWR, "narc.pwr is capped at MAX_PWR entries");
+    check(npwr == MAX_PWR, "rgos.pwr is capped at MAX_PWR entries");
     cmdline_override = "";
     config_load();
 
@@ -334,17 +334,17 @@ int main(void)
 #if DEV_FB_PORTRAIT
     check(d.forced && d.w == 720 && d.h == 1280 && d.stride == 2880 && d.rot == 90,
           "TSPS: landscape-reporting fbdev is treated as the 720x1280 portrait surface");
-    check(!strcmp(fb_env, "720x1280:2880:90"), "TSPS: NARC_FB handed to RetroArch");
+    check(!strcmp(fb_env, "720x1280:2880:90"), "TSPS: RGOS_FB handed to RetroArch");
     check((size_t)d.stride * d.h * 2 == (size_t)x.line_length * l.yres_virtual, "TSPS: one portrait page is exactly half the mapping");
-    cmdline_override = "narc.fb=native";
+    cmdline_override = "rgos.fb=native";
     d = disp_probe(&l, &x);
-    check(!d.forced && d.w == 1280 && d.h == 720 && d.stride == 5120 && d.rot == 0, "narc.fb=native trusts fbdev");
-    cmdline_override = "narc.rot=270";
+    check(!d.forced && d.w == 1280 && d.h == 720 && d.stride == 5120 && d.rot == 0, "rgos.fb=native trusts fbdev");
+    cmdline_override = "rgos.rot=270";
     d = disp_probe(&l, &x);
-    check(d.forced && d.rot == 270, "narc.rot=270 flips the rotation");
-    cmdline_override = "narc.rot=45";
+    check(d.forced && d.rot == 270, "rgos.rot=270 flips the rotation");
+    cmdline_override = "rgos.rot=45";
     d = disp_probe(&l, &x);
-    check(d.rot == 90, "invalid narc.rot ignored");
+    check(d.rot == 90, "invalid rgos.rot ignored");
     cmdline_override = "";
     struct fb_var_screeninfo tight = var(1280, 720, 700);
     d = disp_probe(&tight, &x);
@@ -359,9 +359,9 @@ int main(void)
     struct fb_fix_screeninfo xp; memset(&xp, 0, sizeof xp); xp.line_length = 2880;
     d = disp_probe(&pp, &xp);
     check(!d.forced && d.w == 720 && d.h == 1280 && d.stride == 2880 && d.rot == 90, "TSP: portrait fbdev -> rotate 90 (unchanged behaviour)");
-    cmdline_override = "narc.fb=portrait";
+    cmdline_override = "rgos.fb=portrait";
     d = disp_probe(&l, &x);
-    check(d.forced && d.w == 720, "TSP: narc.fb=portrait still available as an override");
+    check(d.forced && d.w == 720, "TSP: rgos.fb=portrait still available as an override");
     cmdline_override = "";
 #endif
 
@@ -371,7 +371,7 @@ int main(void)
         unsigned char f[PAD_LEN] = {PAD_START, 0, 0, 0, 0, 0, 0, PAD_END};
 #define SFRAME(P, x, y) do { f[3] = (x) >> 8; f[4] = (x) & 255; f[5] = (y) >> 8; f[6] = (y) & 255; \
                              for (int i_ = 0; i_ < PAD_LEN; i_++) pad_feed(P, f[i_]); } while (0)
-        cmdline_override = "narc.stickinv=none";                 /* raw decoding first, no axis flips */
+        cmdline_override = "rgos.stickinv=none";                 /* raw decoding first, no axis flips */
         config_load();
         for (int i = 0; i < STICK_CAL; i++) { SFRAME(&L, 2048, 2048); SFRAME(&R, 2048, 2048); }
         check(L.sx == 0 && L.sy == 0 && L.ax[0].c == 2048 && L.ax[0].half == 2048, "stick: rest position learned as the centre");
@@ -390,15 +390,15 @@ int main(void)
         SFRAME(&N, 4095, 2048); SFRAME(&N, 4095, 2048); SFRAME(&N, 2048, 2048); SFRAME(&N, 2048, 0);
         check(kpop() == K_RIGHT && kpop() == K_UP && kpop() == K_NONE, "stick: one key per push past 50 %, none while held");
         /* other layouts and inversion */
-        cmdline_override = "narc.stick=hi8 narc.stickinv=lx,ry";
+        cmdline_override = "rgos.stick=hi8 rgos.stickinv=lx,ry";
         config_load();
-        check(stick_fmt == SF_HI8 && stick_inv == 9, "stick: narc.stick / narc.stickinv parsed");
+        check(stick_fmt == SF_HI8 && stick_inv == 9, "stick: rgos.stick / rgos.stickinv parsed");
         struct port H = {.role = R_PADL}, G = {.role = R_PADR};
         for (int i = 0; i < STICK_CAL; i++) { SFRAME(&H, 0x8000, 0x8000); SFRAME(&G, 0x8000, 0x8000); }
         SFRAME(&H, 0xFF00, 0x8000);
         SFRAME(&G, 0x8000, 0xFF00);
         check(H.sx < -30000 && G.sy < -30000, "stick: hi8 layout, lx and ry inverted");
-        cmdline_override = "narc.stick=bogus";
+        cmdline_override = "rgos.stick=bogus";
         config_load();
         check(stick_fmt == SF_BE16 && stick_inv == DEV_STICK_INV, "stick: unknown format ignored, defaults restored");
         /* the device default: the MCU reports left/right mirrored, up/down is right. Only X is flipped, so a raw
@@ -412,10 +412,10 @@ int main(void)
         SFRAME(&D, 0, 2048); SFRAME(&D, 2048, 2048); SFRAME(&D, 2048, 0);
         check(D.sy < -30000 && kpop() == K_RIGHT && kpop() == K_UP,
               "stick: raw low x comes out as right after the default flip, raw low y stays up");
-        cmdline_override = "narc.stickinv=none";
+        cmdline_override = "rgos.stickinv=none";
         config_load();
-        check(stick_inv == 0, "stick: narc.stickinv=none turns the flips off");
-        cmdline_override = "narc.stick=off";
+        check(stick_inv == 0, "stick: rgos.stickinv=none turns the flips off");
+        cmdline_override = "rgos.stick=off";
         config_load();
         struct port O = {.role = R_PADL};
         for (int i = 0; i < STICK_CAL + 2; i++) SFRAME(&O, 4000, 100);

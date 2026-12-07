@@ -1,0 +1,4 @@
+config BR2_PACKAGE_RGOS_FBNEO
+	bool "rgos-fbneo"
+	help
+	  FinalBurn Neo libretro core (arcade: Neo Geo, CPS1/2/3, Sega, Konami, Irem, Taito, ...)
