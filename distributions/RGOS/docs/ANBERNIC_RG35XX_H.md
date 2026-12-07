@@ -8,7 +8,9 @@ DEVICE=anbernic-rg35xx-h ./build.sh
 
 The GitHub Actions **Build RGOS image** workflow also offers `anbernic-rg35xx-h`.
 The expected base asset for the default release settings is
-`knulli-h700-rg35xx-h-scarab-20260511.img.gz`.
+`knulli-h700-rg35xx-h-scarab-20260511.img.gz`. The Knulli asset uses
+`rg35xx-h` (without the `anbernic-` vendor prefix), while RGOS keeps the
+`anbernic-rg35xx-h` device identifier for its own build configuration.
 
 ## Hardware profile
 

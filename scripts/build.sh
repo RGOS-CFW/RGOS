@@ -95,7 +95,13 @@ if [[ -z "${KNULLI_SOC:-}" ]]; then
 fi
 KNULLI_TAG="${KNULLI_TAG:-20260511}"
 KNULLI_CODENAME="${KNULLI_CODENAME:-scarab}"
-KNULLI_IMG_URL="${KNULLI_IMG_URL:-https://github.com/knulli-cfw/knulli-linux/releases/download/${KNULLI_TAG}/knulli-${KNULLI_SOC}-${DEVICE}-${KNULLI_CODENAME}-${KNULLI_TAG}.img.gz}"
+# Knulli's RG35XX H asset omits the vendor prefix used by our RGOS DEVICE id.
+case "$DEVICE" in
+    anbernic-rg35xx-h) KNULLI_DEVICE=rg35xx-h ;;
+    *) KNULLI_DEVICE="$DEVICE" ;;
+esac
+KNULLI_DEVICE="${KNULLI_DEVICE:-$DEVICE}"
+KNULLI_IMG_URL="${KNULLI_IMG_URL:-https://github.com/knulli-cfw/knulli-linux/releases/download/${KNULLI_TAG}/knulli-${KNULLI_SOC}-${KNULLI_DEVICE}-${KNULLI_CODENAME}-${KNULLI_TAG}.img.gz}"
 KNULLI_ENV="${KNULLI_ENV:-1}"
 BOOT_FS="${BOOT_FS:-raw}"
 BOOT_MMC="${BOOT_MMC:-0}"

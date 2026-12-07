@@ -73,7 +73,8 @@ jobs:
           compressed="$RUNNER_TEMP/knulli.img.gz"
           trap 'rm -f "$img" "$compressed"' EXIT
           soc=h700
-          url="https://github.com/knulli-cfw/knulli-linux/releases/download/${KNULLI_TAG}/knulli-${soc}-anbernic-rg35xx-h-${KNULLI_CODENAME}-${KNULLI_TAG}.img.gz"
+          # Knulli's release asset uses "rg35xx-h", not the RGOS device id.
+          url="https://github.com/knulli-cfw/knulli-linux/releases/download/${KNULLI_TAG}/knulli-${soc}-rg35xx-h-${KNULLI_CODENAME}-${KNULLI_TAG}.img.gz"
           df -h / | tail -1
           python3 -I tools/knulli_tool.py download --url "$url" --output "$compressed"
           gzip -dc "$compressed" > "$img"
