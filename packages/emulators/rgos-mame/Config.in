@@ -1,0 +1,4 @@
+config BR2_PACKAGE_RGOS_MAME
+	bool "rgos-mame"
+	help
+	  MAME libretro core (current MAME arcade emulator)

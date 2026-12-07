@@ -824,6 +824,8 @@ static const struct sysdef SYSTEMS[] = {
     {"Capcom CPS2", "cps2", "/lib/fbalpha2012_cps2_libretro.so", ".zip", "1.3333"},
     {"Capcom CPS3", "cps3", "/lib/fbalpha2012_cps3_libretro.so", ".zip", "1.3333"},
     {"FBNeo", "fbneo", "/lib/fbneo_libretro.so", ".zip .7z", "1.3333"},
+    {"MAME", "mame", "/lib/mame_libretro.so", ".zip .7z", "1.3333"},
+    {"MAME 2003-Plus", "mame2003plus", "/lib/mame2003_plus_libretro.so", ".zip .7z", "1.3333"},
 };
 #define NSYS ((int)(sizeof SYSTEMS / sizeof SYSTEMS[0]))
 #define SHARE_MNT "/share"
