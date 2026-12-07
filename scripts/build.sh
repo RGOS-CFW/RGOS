@@ -349,6 +349,11 @@ stage_rootfs() {
     cp "$T/opt/rgos/lib/genesis_plus_gx_libretro.so" "$ROOTFS/lib/"
     cp "$T/opt/rgos/lib/fbalpha2012_cps1_libretro.so" "$T/opt/rgos/lib/fbalpha2012_cps2_libretro.so" "$T/opt/rgos/lib/fbalpha2012_cps3_libretro.so" "$T/opt/rgos/lib/fbneo_libretro.so" "$ROOTFS/lib/"
     cp "$T/opt/rgos/etc/retroarch.cfg" "$ROOTFS/etc/retroarch.cfg"
+    if [[ "$RGOS_DEVICE" == rg35xxh ]]; then
+        # The RG35XX H uses Nintendo-labelled face buttons: A right, B bottom,
+        # X top, Y left. Do not apply this override to either TrimUI target.
+        cp "$ROOT/distributions/RGOS/src/retroarch/retroarch-rg35xxh.cfg" "$ROOTFS/etc/retroarch.cfg"
+    fi
     # shared libraries: everything the binaries need (glibc only), plus the dynamic loader
     local need lib path
     need="$(readelf -d "$ROOTFS/bin/retroarch" "$ROOTFS/lib/fceumm_libretro.so" "$ROOTFS/lib/stella2014_libretro.so" "$ROOTFS/lib/a5200_libretro.so" "$ROOTFS/lib/prosystem_libretro.so" "$ROOTFS/lib/gambatte_libretro.so" "$ROOTFS/lib/mgba_libretro.so" "$ROOTFS/lib/genesis_plus_gx_libretro.so" \

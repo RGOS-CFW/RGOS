@@ -16,6 +16,7 @@ The expected base asset for the default release settings is
 
 - SoC: Allwinner H700, 64-bit ARM Cortex-A53
 - Panel: 3.5-inch 640×480 IPS (panel revision / DTB compatibility is inherited from KNULLI)
+- Face-button layout: Nintendo-labelled mapping (A=right, B=bottom, X=top, Y=left). The RG35XX H build installs its own RetroArch input profile; TrimUI profiles are unchanged.
 - Input: Linux evdev gamepad devices; the RG OS launcher forwards standard Linux key and
   absolute-axis events into its virtual uinput controller while a game is running. Axis ranges are
   copied from the detected hardware input device.
