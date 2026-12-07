@@ -1,0 +1,76 @@
+name: Build RGOS - TrimUI Smart Pro
+
+on:
+  workflow_dispatch:
+    inputs:
+      boot_fs:
+        description: "Boot partition layout: raw = bare boot.img with Knulli's untouched env (default), fat = FAT32 + patched U-Boot env"
+        type: choice
+        default: raw
+        options:
+          - raw
+          - fat
+      boot_mmc:
+        description: U-Boot mmc device number of the SD card (only used with boot_fs=fat)
+        type: choice
+        default: "0"
+        options:
+          - "0"
+          - "1"
+          - "2"
+      knulli_tag:
+        description: Knulli release tag to take boot files from
+        type: string
+        default: "20260511"
+      buildroot_version:
+        description: Buildroot release used to build the userland
+        type: string
+        default: "2025.02"
+      knulli_codename:
+        description: Knulli release codename (part of the asset file name)
+        type: string
+        default: scarab
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      DEVICE: trimui-smart-pro
+      BOOT_FS: ${{ inputs.boot_fs || 'raw' }}
+      BOOT_MMC: ${{ inputs.boot_mmc || '0' }}
+      KNULLI_TAG: ${{ inputs.knulli_tag || '20260511' }}
+      KNULLI_CODENAME: ${{ inputs.knulli_codename || 'scarab' }}
+      BUILDROOT_VERSION: ${{ inputs.buildroot_version || '2025.02' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Buildroot host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential patch perl rsync wget cpio unzip bc file xz-utils python3 git curl squashfs-tools
+
+      - name: Cache Buildroot downloads
+        uses: actions/cache@v4
+        with:
+          path: work/dl
+          key: buildroot-dl-${{ hashFiles('build.sh') }}
+          restore-keys: buildroot-dl-
+
+      - name: Build
+        run: bash ./scripts/build.sh
+
+      - name: Upload image
+        uses: actions/upload-artifact@v4
+        with:
+          name: RGOS-trimui-smart-pro-${{ env.BOOT_FS }}-mmc${{ env.BOOT_MMC }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14

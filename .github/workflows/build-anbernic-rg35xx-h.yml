@@ -1,16 +1,8 @@
-name: Build RGOS image
+name: Build RGOS - Anbernic RG35XX H
 
 on:
   workflow_dispatch:
     inputs:
-      device:
-        description: Knulli device (selects which Knulli boot files are used)
-        type: choice
-        default: trimui-smart-pro
-        options:
-          - trimui-smart-pro
-          - trimui-smart-pro-s
-          - anbernic-rg35xx-h
       boot_fs:
         description: "Boot partition layout: raw = bare boot.img with Knulli's untouched env (default), fat = FAT32 + patched U-Boot env"
         type: choice
@@ -39,7 +31,7 @@ on:
         type: string
         default: scarab
       kmods:
-        description: "For Smart Pro S / RG35XX H: copy KNULLI kernel modules into the RGOS ramdisk"
+        description: Copy KNULLI kernel modules into the RGOS ramdisk
         type: choice
         default: "yes"
         options:
@@ -58,7 +50,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
-      DEVICE: ${{ inputs.device || 'trimui-smart-pro' }}
+      DEVICE: anbernic-rg35xx-h
       BOOT_FS: ${{ inputs.boot_fs || 'raw' }}
       BOOT_MMC: ${{ inputs.boot_mmc || '0' }}
       KNULLI_TAG: ${{ inputs.knulli_tag || '20260511' }}
@@ -72,19 +64,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential patch perl rsync wget cpio unzip bc file xz-utils python3 git curl squashfs-tools
 
-      # The S display driver is probably a module that only lives in Knulli's squashfs root file system.
-      # Fetch Knulli's S image, loop-mount it and copy /lib/modules out (tools/grab_kmods.sh). Not fatal: without
-      # modules the build still runs (and warns), and the log of this step shows what the image looks like.
-      - name: Grab KNULLI kernel modules (Smart Pro S / RG35XX H)
-        if: (env.DEVICE == 'trimui-smart-pro-s' || env.DEVICE == 'anbernic-rg35xx-h') && inputs.kmods != 'no'
+      - name: Grab KNULLI kernel modules
+        if: inputs.kmods != 'no'
         continue-on-error: true
         run: |
           set -euo pipefail
           img="$RUNNER_TEMP/knulli.img"
           compressed="$RUNNER_TEMP/knulli.img.gz"
           trap 'rm -f "$img" "$compressed"' EXIT
-          soc=t527; [[ "$DEVICE" == anbernic-rg35xx-h ]] && soc=h700
-          url="https://github.com/knulli-cfw/knulli-linux/releases/download/${KNULLI_TAG}/knulli-${soc}-${DEVICE}-${KNULLI_CODENAME}-${KNULLI_TAG}.img.gz"
+          soc=h700
+          url="https://github.com/knulli-cfw/knulli-linux/releases/download/${KNULLI_TAG}/knulli-${soc}-anbernic-rg35xx-h-${KNULLI_CODENAME}-${KNULLI_TAG}.img.gz"
           df -h / | tail -1
           python3 -I tools/knulli_tool.py download --url "$url" --output "$compressed"
           gzip -dc "$compressed" > "$img"
@@ -98,7 +87,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: knulli-kmods-${{ env.DEVICE }}
+          name: knulli-kmods-anbernic-rg35xx-h
           path: kmods/
           retention-days: 14
 
@@ -115,7 +104,7 @@ jobs:
       - name: Upload image
         uses: actions/upload-artifact@v4
         with:
-          name: RGOS-${{ env.DEVICE }}-${{ env.BOOT_FS }}-mmc${{ env.BOOT_MMC }}
+          name: RGOS-anbernic-rg35xx-h-${{ env.BOOT_FS }}-mmc${{ env.BOOT_MMC }}
           path: out/
           if-no-files-found: error
           retention-days: 14
