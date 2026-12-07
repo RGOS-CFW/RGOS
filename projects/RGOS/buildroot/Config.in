@@ -13,6 +13,7 @@ source "$BR2_EXTERNAL_RGOS_PATH/package/emulators-lr/rgos-fba-cps2/Config.in"
 source "$BR2_EXTERNAL_RGOS_PATH/package/emulators-lr/rgos-fba-cps3/Config.in"
 source "$BR2_EXTERNAL_RGOS_PATH/package/emulators-lr/rgos-fbneo/Config.in"
 source "$BR2_EXTERNAL_RGOS_PATH/package/emulators-lr/rgos-genesis-plus-gx/Config.in"
+source "$BR2_EXTERNAL_RGOS_PATH/package/emulators-lr/rgos-snes9x/Config.in"
 
 source "$BR2_EXTERNAL_RGOS_PATH/package/emulators-lr/rgos-mame/Config.in"
 source "$BR2_EXTERNAL_RGOS_PATH/package/emulators-lr/rgos-mame2003plus/Config.in"

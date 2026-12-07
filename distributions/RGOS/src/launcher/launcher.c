@@ -820,6 +820,7 @@ static const struct sysdef SYSTEMS[] = {
     {"Game Gear", "gamegear", "/lib/genesis_plus_gx_libretro.so", ".gg .bin .zip", "1.1111"}, /* 160x144 */
     {"Sega Master System", "mastersystem", "/lib/genesis_plus_gx_libretro.so", ".sms .bin .zip", "1.3333"}, /* 256x192, 4:3 */
     {"Sega Genesis", "genesis", "/lib/genesis_plus_gx_libretro.so", ".md .mdx .gen .smd .bin .zip", "1.3333"}, /* Mega Drive, 4:3 */
+    {"Super Nintendo", "snes", "/lib/snes9x_libretro.so", ".sfc .smc .swc .fig .bs .zip", "1.3333"}, /* 256x224, 4:3 */
     {"Capcom CPS1", "cps1", "/lib/fbalpha2012_cps1_libretro.so", ".zip", "1.3333"},
     {"Capcom CPS2", "cps2", "/lib/fbalpha2012_cps2_libretro.so", ".zip", "1.3333"},
     {"Capcom CPS3", "cps3", "/lib/fbalpha2012_cps3_libretro.so", ".zip", "1.3333"},
