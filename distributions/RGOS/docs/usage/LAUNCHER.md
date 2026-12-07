@@ -31,6 +31,7 @@ Favorites and history are plain text files, `SHARE/config/favorites.txt` and
 
 - **General**: brightness, 12-hour clock, timezone.
 - **Controller**: flip the X or Y axis of both sticks, and recalibrate the sticks.
+- **Customizability**: **Color scheme** — Midnight (default), Daylight, Forest, Sunset, Violet or Mono. A or R = next, L = previous; it applies immediately.
 
 Settings are saved on the SHARE partition, so they survive restarts.
 

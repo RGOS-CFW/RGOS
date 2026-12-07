@@ -130,6 +130,7 @@ static int stick_fmt = SF_BE16;
 static unsigned stick_inv = DEV_STICK_INV;               /* bit 0 LX, 1 LY, 2 RX, 3 RY inverted (device.h default) */
 static int clock12;                                      /* Settings > General: 12 hour clock (1) or 24 hour (0) */
 static int flip_x, flip_y;                               /* Settings > Controller: flip X / Y of both sticks (on top of stick_inv) */
+static int theme;                                        /* Settings > Customizability: colour scheme index into THEMES[] (0 = Midnight, the original look) */
 static int bright;                                       /* Settings > General: screen brightness in percent (10..100), 0 = never set: leave the panel alone */
 #define BRIGHT_STEP 10
 static const char *bl_dir = "/sys/class/backlight";      /* test hook */
@@ -665,18 +666,44 @@ static void icon(int kind, int cx, int cy, int sz, rgb fg, rgb bg)
 }
 
 /* ---- launcher UI ---- */
-enum { SC_HOME, SC_GAMES, SC_SETTINGS, SC_ROMS, SC_SPLASH, SC_GENERAL, SC_TZ, SC_FAV, SC_HIST, SC_CONTROLLER };
+enum { SC_HOME, SC_GAMES, SC_SETTINGS, SC_ROMS, SC_SPLASH, SC_GENERAL, SC_TZ, SC_FAV, SC_HIST, SC_CONTROLLER, SC_CUSTOM };
 enum { HB_GAMES, HB_FAV, HB_HIST, HB_SETTINGS, HB_RESTART, HB_POWER, NBTN };   /* home buttons, row by row */
 #define HB_PER_ROW 3
 static const char *const BTN_LABEL[NBTN] = {"Games", "Favorites", "History", "Settings", "Restart", "Power off"};
 static const int BTN_ICON[NBTN] = {I_GAMES, I_STAR, I_CLOCK, I_SETTINGS, I_RESTART, I_POWER};
 
-static const rgb C_BG = {10, 11, 16}, C_BTN = {34, 37, 50}, C_BTN_FG = {214, 220, 235};
-static const rgb C_SEL = {238, 242, 252}, C_SEL_FG = {16, 20, 36}, C_RING = {88, 166, 255};
-static const rgb C_DIM = {112, 118, 140}, C_TITLE = {255, 255, 255};
-static const rgb C_CARD = {23, 26, 38}, C_BG_TOP = {18, 21, 32}, C_BG_BOT = {8, 9, 13};
-static const rgb C_TRACK_BAR = {36, 40, 56};
-static const rgb C_SEL_DIM = {96, 104, 130}, C_TRACK = {64, 70, 92}, C_TRACK_HI = {150, 158, 182};
+/* Colour scheme. The C_* names are the live colours every screen draws with; theme_apply() copies one
+ * THEMES[] entry into them. THEMES[0] (Midnight) is the original look and the default. */
+static rgb C_BG, C_BTN, C_BTN_FG, C_SEL, C_SEL_FG, C_RING, C_DIM, C_TITLE, C_CARD, C_BG_TOP, C_BG_BOT,
+           C_TRACK_BAR, C_SEL_DIM, C_TRACK, C_TRACK_HI;
+
+struct theme { const char *name; rgb c[15]; };   /* order: BG BTN BTN_FG SEL SEL_FG RING DIM TITLE CARD BG_TOP BG_BOT TRACK_BAR SEL_DIM TRACK TRACK_HI */
+static const struct theme THEMES[] = {
+    {"Midnight", {{10, 11, 16}, {34, 37, 50}, {214, 220, 235}, {238, 242, 252}, {16, 20, 36}, {88, 166, 255}, {112, 118, 140}, {255, 255, 255},
+                  {23, 26, 38}, {18, 21, 32}, {8, 9, 13}, {36, 40, 56}, {96, 104, 130}, {64, 70, 92}, {150, 158, 182}}},
+    {"Daylight", {{235, 238, 245}, {255, 255, 255}, {40, 46, 64}, {30, 36, 56}, {245, 247, 252}, {40, 110, 230}, {120, 128, 150}, {20, 24, 40},
+                  {248, 249, 252}, {244, 246, 251}, {222, 226, 236}, {210, 215, 228}, {150, 158, 180}, {190, 196, 212}, {90, 98, 124}}},
+    {"Forest", {{9, 15, 11}, {28, 44, 34}, {208, 230, 214}, {232, 247, 236}, {12, 30, 18}, {80, 200, 120}, {108, 134, 116}, {255, 255, 255},
+                {19, 30, 23}, {16, 28, 20}, {7, 12, 9}, {32, 48, 38}, {92, 122, 102}, {58, 84, 68}, {140, 176, 152}}},
+    {"Sunset", {{16, 10, 10}, {50, 32, 32}, {240, 218, 208}, {255, 240, 230}, {44, 18, 12}, {255, 138, 76}, {150, 118, 110}, {255, 255, 255},
+                {36, 23, 23}, {34, 18, 20}, {14, 8, 9}, {56, 38, 38}, {136, 104, 96}, {92, 66, 62}, {190, 156, 146}}},
+    {"Violet", {{12, 9, 18}, {40, 32, 58}, {224, 214, 242}, {244, 238, 255}, {28, 18, 52}, {176, 118, 255}, {128, 116, 156}, {255, 255, 255},
+                {27, 22, 40}, {26, 19, 40}, {10, 7, 15}, {44, 36, 64}, {112, 98, 142}, {76, 64, 104}, {166, 152, 198}}},
+    {"Mono", {{10, 10, 10}, {38, 38, 38}, {220, 220, 220}, {240, 240, 240}, {16, 16, 16}, {200, 200, 200}, {120, 120, 120}, {255, 255, 255},
+              {24, 24, 24}, {20, 20, 20}, {8, 8, 8}, {40, 40, 40}, {100, 100, 100}, {70, 70, 70}, {160, 160, 160}}},
+};
+#define NTHEMES ((int)(sizeof THEMES / sizeof THEMES[0]))
+
+static void theme_apply(int t)
+{
+    if (t < 0 || t >= NTHEMES) t = 0;
+    theme = t;
+    const rgb *c = THEMES[t].c;
+    C_BG = c[0]; C_BTN = c[1]; C_BTN_FG = c[2]; C_SEL = c[3]; C_SEL_FG = c[4]; C_RING = c[5]; C_DIM = c[6]; C_TITLE = c[7];
+    C_CARD = c[8]; C_BG_TOP = c[9]; C_BG_BOT = c[10]; C_TRACK_BAR = c[11]; C_SEL_DIM = c[12]; C_TRACK = c[13]; C_TRACK_HI = c[14];
+}
+
+__attribute__((constructor)) static void theme_init(void) { theme_apply(0); }   /* the colours are variables: set the default before anything draws */
 
 #define STATUS_CY (LH * 58 / 1000)                        /* status bar (clock, battery, toast) centre line */
 #define STATUS_X (LW * 5 / 100)
@@ -1284,7 +1311,7 @@ struct tzdef { const char *name, *posix; };
 #define NTZ ((int)(sizeof TZS / sizeof TZS[0]))
 static char tz_cur[64];                                /* POSIX string in effect ("" = UTC, nothing set) */
 static char tz_zone[64];                               /* zone name picked in Settings (many zones share one rule) */
-static int tz_sel, tz_top, set_sel, set_top, gen_sel, gen_top, ctl_sel, ctl_top, tz_loaded, tz_user;   /* tz_user: zone came from Settings */
+static int tz_sel, tz_top, set_sel, set_top, gen_sel, gen_top, ctl_sel, ctl_top, cust_sel, cust_top, tz_loaded, tz_user;   /* tz_user: zone came from Settings */
 static int tz_tries __attribute__((unused));            /* mount/load attempts so far (first minute only) */
 static const char *cfg_dir = SHARE_MNT "/config";      /* test hook */
 
@@ -1312,10 +1339,10 @@ static int tz_index(void)                              /* table entry in effect,
     return -1;
 }
 
-/* rgos.cfg holds every saved setting: tz=, zone= (only once a zone was picked), flipx=, flipy=, clock12=, brightness= */
+/* rgos.cfg holds every saved setting: tz=, zone= (only once a zone was picked), flipx=, flipy=, clock12=, brightness=, theme= (only when not the default) */
 static int cfg_write(const char *z)                    /* z = zone to store, NULL = none; 0 = stored on SHARE, -1 = not */
 {
-    char tmp[160], dst[160], b[256];
+    char tmp[160], dst[160], b[320];
     if (!share_mounted) return -1;
     mkdir(cfg_dir, 0777);
     snprintf(dst, sizeof dst, "%s/rgos.cfg", cfg_dir);
@@ -1325,6 +1352,7 @@ static int cfg_write(const char *z)                    /* z = zone to store, NUL
     int n = z ? snprintf(b, sizeof b, "tz=%s\nzone=%s\n", z, tz_zone) : 0;
     n += snprintf(b + n, sizeof b - (size_t)n, "flipx=%d\nflipy=%d\nclock12=%d\n", flip_x, flip_y, clock12);
     if (bright) n += snprintf(b + n, sizeof b - (size_t)n, "brightness=%d\n", bright);
+    if (theme) n += snprintf(b + n, sizeof b - (size_t)n, "theme=%d\n", theme);
     int ok = write(fd, b, (size_t)n) == n && fsync(fd) == 0;
     close(fd);
     if (!ok || rename(tmp, dst)) { unlink(tmp); return -1; }   /* write + rename: never a half-written file */
@@ -1348,6 +1376,7 @@ __attribute__((unused)) static void tz_load(void)           /* SHARE is mounted:
         else if (!strncmp(line, "flipx=", 6)) flip_x = line[6] == '1';
         else if (!strncmp(line, "flipy=", 6)) flip_y = line[6] == '1';
         else if (!strncmp(line, "clock12=", 8)) clock12 = line[8] == '1';
+        else if (!strncmp(line, "theme=", 6)) theme_apply(atoi(line + 6));   /* out of range = the default */
         else if (!strncmp(line, "brightness=", 11)) {
             int v = atoi(line + 11);
             if (v >= BRIGHT_STEP && v <= 100) { bright = v; bl_apply(); }   /* restore the saved level at boot */
@@ -1485,7 +1514,7 @@ __attribute__((unused)) static void hist_add(int s, const char *rom)   /* a game
 
 static void set_row(int i, struct row *r)
 {
-    snprintf(r->label, sizeof r->label, i == 0 ? "General" : "Controller");
+    snprintf(r->label, sizeof r->label, i == 0 ? "General" : i == 1 ? "Controller" : "Customizability");
     r->kind = RK_CHEV;
 }
 static void ctl_row(int i, struct row *r)
@@ -1516,6 +1545,13 @@ static void gen_row(int i, struct row *r)
     snprintf(r->label, sizeof r->label, "Timezone");
     snprintf(r->value, sizeof r->value, "%s", t >= 0 ? TZS[t].name : "Custom");
     r->kind = RK_CHEV;
+}
+static void cust_row(int i, struct row *r)
+{
+    (void)i;
+    snprintf(r->label, sizeof r->label, "Color scheme");
+    snprintf(r->value, sizeof r->value, "%s", THEMES[theme].name);
+    r->kind = RK_PLAIN;
 }
 static void tz_row(int i, struct row *r)
 {
@@ -1549,13 +1585,14 @@ static void hist_row(int i, struct row *r)
     recent_row(&hist[i], r);
     r->kind = fav_find(hist[i].sys, hist[i].rom) >= 0 ? RK_STAR : RK_PLAIN;
 }
-#define NSET 2
+#define NSET 3
+#define NCUST 1
 #define NGEN 3
 #define NCTL 3
 
 /* how deep a screen is: moving to a deeper one slides in from the right, back to a shallower one from the left */
 static const int SC_DEPTH[] = {[SC_HOME] = 0, [SC_GAMES] = 1, [SC_SETTINGS] = 1, [SC_ROMS] = 2, [SC_SPLASH] = 0,
-                               [SC_GENERAL] = 2, [SC_TZ] = 3, [SC_FAV] = 1, [SC_HIST] = 1, [SC_CONTROLLER] = 2};
+                               [SC_GENERAL] = 2, [SC_TZ] = 3, [SC_FAV] = 1, [SC_HIST] = 1, [SC_CONTROLLER] = 2, [SC_CUSTOM] = 2};
 
 __attribute__((unused)) static void ui_enter(int from, int to)                  /* a different screen is about to be drawn */
 {
@@ -1584,6 +1621,11 @@ static void draw_screen(int screen, int sel)
     }
     if (screen == SC_CONTROLLER) {
         draw_list(screen, "Controller", NCTL, ctl_sel, &ctl_top, ctl_row, "Nothing here yet", "A=Select,B=Back");
+        draw_diag();
+        return;
+    }
+    if (screen == SC_CUSTOM) {
+        draw_list(screen, "Customizability", NCUST, cust_sel, &cust_top, cust_row, "Nothing here yet", "A=Next,L/R=Change,B=Back");
         draw_diag();
         return;
     }
@@ -2667,6 +2709,14 @@ static void clock_toggle(void)                         /* Settings > General: 12
              "Not saved (no SHARE partition): this session only");
 }
 
+static void theme_change(int dir)                      /* Settings > Customizability: next (+1) / previous (-1) colour scheme, apply now, store */
+{
+    tz_sync();
+    theme_apply((theme + dir + NTHEMES) % NTHEMES);
+    snprintf(status_msg, sizeof status_msg, cfg_write(tz_user ? tz_cur : NULL) == 0 ? "Saved" :
+             "Not saved (no SHARE partition): this session only");
+}
+
 static void bright_change(int dir, int wrap)           /* Settings > General: one step up (+1) / down (-1), apply now, store. wrap: A key, goes round from the dimmest step to 100 % */
 {
     char p[352];
@@ -3552,6 +3602,7 @@ int main(void)
                 else if (k == K_DOWN) set_sel = (set_sel + 1) % NSET;
                 else if (k == K_A && set_sel == 0) { status_msg[0] = 0; screen = SC_GENERAL; }
                 else if (k == K_A && set_sel == 1) { status_msg[0] = 0; screen = SC_CONTROLLER; }
+                else if (k == K_A && set_sel == 2) { status_msg[0] = 0; screen = SC_CUSTOM; }
                 else if (k == K_B) screen = SC_HOME;
             } else if (screen == SC_GENERAL) {
                 if (k == K_UP) gen_sel = (gen_sel + NGEN - 1) % NGEN;
@@ -3569,6 +3620,12 @@ int main(void)
                 if (k == K_UP) ctl_sel = (ctl_sel + NCTL - 1) % NCTL;
                 else if (k == K_DOWN) ctl_sel = (ctl_sel + 1) % NCTL;
                 else if (k == K_A) ctl_toggle(ctl_sel);
+                else if (k == K_B) { status_msg[0] = 0; screen = SC_SETTINGS; }
+            } else if (screen == SC_CUSTOM) {
+                if (k == K_UP) cust_sel = (cust_sel + NCUST - 1) % NCUST;
+                else if (k == K_DOWN) cust_sel = (cust_sel + 1) % NCUST;
+                else if (k == K_A || k == K_RIGHT) theme_change(1);
+                else if (k == K_LEFT) theme_change(-1);
                 else if (k == K_B) { status_msg[0] = 0; screen = SC_SETTINGS; }
             } else if (screen == SC_TZ) {
                 if (k == K_UP) tz_sel = (tz_sel + NTZ - 1) % NTZ;

@@ -177,6 +177,29 @@ int main(void)
             check(clock12 == 0, "clock: 24 hour choice restored from the config file");
             clock12 = 0;
         }
+        /* --- Settings > Customizability > Color scheme --- */
+        {
+            share_mounted = 1; tz_loaded = 1; tz_user = 0;
+            snprintf(f, sizeof f, "%s/rgos.cfg", cd); unlink(f);
+            check(theme == 0 && C_BG.r == 10 && C_RING.b == 255 && !strcmp(THEMES[0].name, "Midnight"), "theme: default is the original Midnight look");
+            theme_change(1);
+            check(theme == 1 && C_BG.r == THEMES[1].c[0].r && C_RING.r == THEMES[1].c[5].r && !strcmp(status_msg, "Saved"), "theme: next scheme applies at once and saves");
+            theme_apply(0); tz_load();
+            check(theme == 1 && C_SEL.r == THEMES[1].c[3].r, "theme: choice restored from the config file");
+            theme_change(-1);
+            theme_change(-1);
+            check(theme == NTHEMES - 1, "theme: previous wraps round to the last scheme");
+            theme_change(1);
+            check(theme == 0, "theme: next wraps round to the first scheme");
+            fp = fopen(f, "r"); char tcfg[160] = ""; if (fp) { size_t r = fread(tcfg, 1, sizeof tcfg - 1, fp); tcfg[r] = 0; fclose(fp); }
+            check(!strstr(tcfg, "theme="), "theme: default is not written to the config file");
+            { struct row rw; memset(&rw, 0, sizeof rw); cust_row(0, &rw); check(!strcmp(rw.label, "Color scheme") && !strcmp(rw.value, "Midnight"), "theme: settings row shows the scheme name"); }
+            { struct row rw; memset(&rw, 0, sizeof rw); set_row(2, &rw); check(!strcmp(rw.label, "Customizability"), "settings: third group is Customizability"); }
+            FILE *bad = fopen(f, "w"); if (bad) { fputs("theme=99\n", bad); fclose(bad); }
+            theme_apply(2); tz_load();
+            check(theme == 0, "theme: out-of-range value falls back to the default");
+            unlink(f);
+        }
         /* --- Settings > Controller > Recalibrate sticks --- */
         {
             int saved_n = nports;
