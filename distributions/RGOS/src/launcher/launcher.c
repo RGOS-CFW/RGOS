@@ -172,6 +172,8 @@ static int bl_apply(void)                                /* write `bright` to th
     close(fd);
     return ok ? 0 : -1;
 }
+
+
 #define STICK_CAL 8
 #define STICK_MAX 32767
 struct axis { int n, c, half; long sum; };
@@ -240,6 +242,7 @@ static char fb_note[80];                   /* display geometry, for the diagnost
 static char fb_env[48];                    /* "WxH:STRIDE:ROT", handed to RetroArch as RGOS_FB */
 static unsigned long ev_total __attribute__((unused));   /* evdev key presses seen */
 static int ev_lastcode __attribute__((unused));
+static volatile sig_atomic_t suspend_requested;
 static int ev_fd[MAX_EV];
 static int ev_is_pad[MAX_EV];
 static int uin_fd = -1;
@@ -2457,6 +2460,11 @@ static void ev_pump(int i)
         if (n <= 0) { close(ev_fd[i]); ev_fd[i] = 0; ev_is_pad[i] = 0; return; }       /* device unplugged */
         for (ssize_t k = 0; k < n / (ssize_t)sizeof e[0]; k++) {
             if (e[k].type != EV_SYN) ev_cnt[i]++;
+            /* Power is a system control, never forward it to RetroArch as a game button. */
+            if (e[k].type == EV_KEY && e[k].code == KEY_POWER) {
+                if (e[k].value == 1) suspend_requested = 1;
+                continue;
+            }
             if (ev_is_pad[i]) uin_ev_passthrough(&e[k]);
             if (e[k].type == EV_KEY && e[k].value == 1) { ev_total++; ev_lastcode = e[k].code; ev_key(e[k].code); }
             else if (e[k].type == EV_ABS) {
@@ -2838,6 +2846,42 @@ static void uin_release(void)
 
 static pid_t game_pid = -1;
 
+/* Suspend the whole Linux system, not just the frontend. The kernel freezes every
+ * userspace process and device driver; a KEY_POWER wake event returns here. */
+static int system_suspend(void)
+{
+    char path[352], old[32] = "";
+    int game_was_running = game_pid > 0;
+    if (game_was_running) kill(game_pid, SIGSTOP);
+    sync();
+
+    /* Blank the panel before entering suspend; restore its exact prior level on resume. */
+    if (bl_find(path, sizeof path)) {
+        int fd = open(path, O_RDONLY);
+        if (fd >= 0) {
+            ssize_t n = read(fd, old, sizeof old - 1);
+            if (n > 0) old[n] = 0;
+            close(fd);
+        }
+        fd = open(path, O_WRONLY);
+        if (fd >= 0) { (void)write(fd, "0\\n", 2); close(fd); }
+    }
+
+    int fd = open("/sys/power/state", O_WRONLY | O_CLOEXEC);
+    int ok = 0;
+    if (fd >= 0) {
+        ok = write(fd, "mem", 3) == 3;
+        close(fd);
+    }
+
+    if (old[0]) {
+        int bfd = open(path, O_WRONLY);
+        if (bfd >= 0) { (void)write(bfd, old, strnlen(old, sizeof old)); close(bfd); }
+    }
+    if (game_was_running) kill(game_pid, SIGCONT);
+    return ok ? 0 : -1;
+}
+
 static int pad_held(int role, unsigned mask)
 {
     for (int i = 0; i < nports; i++)
@@ -3175,6 +3219,16 @@ int main(void)
             if (pidx[i] >= 0 && ports[i].fd >= 0 && port_pump(&ports[i]) < 0) { close(ports[i].fd); ports[i].fd = -1; }
         for (int i = 0; i < MAX_EV; i++)
             if (evi[i] >= 0 && ev_fd[i] > 0) ev_pump(i);
+
+        if (suspend_requested) {
+            suspend_requested = 0;
+            if (system_suspend() < 0)
+                snprintf(status_msg, sizeof status_msg, "Sleep unavailable on this kernel");
+            else
+                snprintf(status_msg, sizeof status_msg, "Resumed");
+            dirty = 1;
+            raw_dirty = 1;
+        }
 
         unsigned long sum = ev_total;
         for (int i = 0; i < nports; i++) sum += ports[i].rx;
