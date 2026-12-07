@@ -1,0 +1,5 @@
+config BR2_PACKAGE_NARC_MGBA
+	bool "narc-mgba"
+	select BR2_PACKAGE_ZLIB
+	help
+	  mGBA libretro core (Game Boy Advance)

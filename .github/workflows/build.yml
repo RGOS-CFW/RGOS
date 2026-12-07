@@ -1,4 +1,4 @@
-name: Build RG OS image
+name: Build NARC image
 
 on:
   workflow_dispatch:
@@ -9,27 +9,41 @@ on:
         default: trimui-smart-pro
         options:
           - trimui-smart-pro
-          - trimui-brick
-          - powkiddy-v90s
-          - powkiddy-v20
-          - rg28xx
-          - rg34xx
-          - rg34xx-sp
-          - rg35xx-pro
-          - rg35xx-plus
-          - rg35xx-h
-          - rg35xx-sp
-          - rg40xx-h
-          - rg40xx-v
-          - rg-cubexx
+          - trimui-smart-pro-s
+      boot_fs:
+        description: "Boot partition layout: raw = bare boot.img with Knulli's untouched env (default), fat = FAT32 + patched U-Boot env"
+        type: choice
+        default: raw
+        options:
+          - raw
+          - fat
+      boot_mmc:
+        description: U-Boot mmc device number of the SD card (only used with boot_fs=fat)
+        type: choice
+        default: "0"
+        options:
+          - "0"
+          - "1"
+          - "2"
       knulli_tag:
         description: Knulli release tag to take boot files from
         type: string
         default: "20260511"
+      buildroot_version:
+        description: Buildroot release used to build the userland
+        type: string
+        default: "2025.02"
       knulli_codename:
         description: Knulli release codename (part of the asset file name)
         type: string
         default: scarab
+      kmods:
+        description: "Smart Pro S only: take the kernel modules (display driver) from Knulli's root file system and put them in the ramdisk"
+        type: choice
+        default: "yes"
+        options:
+          - "yes"
+          - "no"
 
 permissions:
   contents: read
@@ -41,26 +55,55 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 360
     env:
       DEVICE: ${{ inputs.device || 'trimui-smart-pro' }}
+      BOOT_FS: ${{ inputs.boot_fs || 'raw' }}
+      BOOT_MMC: ${{ inputs.boot_mmc || '0' }}
       KNULLI_TAG: ${{ inputs.knulli_tag || '20260511' }}
       KNULLI_CODENAME: ${{ inputs.knulli_codename || 'scarab' }}
+      BUILDROOT_VERSION: ${{ inputs.buildroot_version || '2025.02' }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install aarch64 cross compiler
+      - name: Install Buildroot host dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
-            binutils-aarch64-linux-gnu make patch pkg-config bzip2 autotools-dev dosfstools mtools
+          sudo apt-get install -y --no-install-recommends build-essential patch perl rsync wget cpio unzip bc file xz-utils python3 git curl squashfs-tools
 
-      - name: Cache package sources
+      # The S display driver is probably a module that only lives in Knulli's squashfs root file system.
+      # Fetch Knulli's S image, loop-mount it and copy /lib/modules out (tools/grab_kmods.sh). Not fatal: without
+      # modules the build still runs (and warns), and the log of this step shows what the image looks like.
+      - name: Grab Knulli kernel modules (Smart Pro S)
+        if: env.DEVICE == 'trimui-smart-pro-s' && inputs.kmods != 'no'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          img="$RUNNER_TEMP/knulli.img"
+          trap 'rm -f "$img"' EXIT
+          url="https://github.com/knulli-cfw/knulli-linux/releases/download/${KNULLI_TAG}/knulli-t527-${DEVICE}-${KNULLI_CODENAME}-${KNULLI_TAG}.img.gz"
+          df -h / | tail -1
+          curl -fL --retry 3 "$url" | gzip -dc > "$img"
+          ls -l "$img"
+          sudo DEBUG=1 bash tools/grab_kmods.sh "$img" "$PWD/kmods"
+          sudo chown -R "$(id -u):$(id -g)" kmods
+          echo "KMODS_DIR=$PWD/kmods" >> "$GITHUB_ENV"
+
+      - name: Upload the grabbed kernel modules
+        if: env.KMODS_DIR != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: knulli-kmods-${{ env.DEVICE }}
+          path: kmods/
+          retention-days: 14
+
+      - name: Cache Buildroot downloads
         uses: actions/cache@v4
         with:
-          path: work/sources
-          key: pkg-sources-${{ hashFiles('packages/**') }}
-          restore-keys: pkg-sources-
+          path: work/dl
+          key: buildroot-dl-${{ hashFiles('build.sh') }}
+          restore-keys: buildroot-dl-
 
       - name: Build
         run: bash ./build.sh
@@ -68,7 +111,7 @@ jobs:
       - name: Upload image
         uses: actions/upload-artifact@v4
         with:
-          name: rgos-${{ env.DEVICE }}
+          name: NarcOS-${{ env.DEVICE }}-${{ env.BOOT_FS }}-mmc${{ env.BOOT_MMC }}
           path: out/
           if-no-files-found: error
           retention-days: 14

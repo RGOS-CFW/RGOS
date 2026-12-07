@@ -1,0 +1,4 @@
+config BR2_PACKAGE_NARC_LAUNCHER
+	bool "narc-launcher"
+	help
+	  NarcOS frontend: launcher UI, game start and in-game menu.

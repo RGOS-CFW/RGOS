@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Host tests (no hardware, no Buildroot): launcher device profiles + the RetroArch fb driver.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+rc=0
+for prof in "" "-DNARC_DEVICE_TSPS"; do
+    echo "== launcher: profile ${prof:--DNARC_DEVICE_TSP} =="
+    gcc -Wall -Wextra -Wno-unused-parameter $prof -Isrc/common -o "$T/dev" tests/test_device.c -lm
+    "$T/dev" || rc=1
+done
+echo "== launcher: original input selftest =="
+gcc -DNARC_SELFTEST -Wall -Isrc/common -o "$T/self" src/launcher/launcher.c -lm 2>/dev/null
+"$T/self" input >/dev/null && echo "ok" || rc=1
+echo "== launcher: quit effect (static + CRT switch-off) keeps the panel layout, all rotations =="
+for r in 0 90 180 270; do
+    "$T/self" $r > "$T/plain.ppm"; "$T/self" $r fx 0 > "$T/fx.ppm" 2>/dev/null
+    cmp -s "$T/plain.ppm" "$T/fx.ppm" || { echo "FAIL: rot $r"; rc=1; }
+    for ms in 450 1000 1100 1300 1500 1700; do "$T/self" $r fx $ms >/dev/null 2>&1 || { echo "FAIL: rot $r @ ${ms}ms"; rc=1; }; done
+done
+echo ok
+echo "== launcher: favorites + history storage =="
+mkdir -p "$T/cfg"
+if "$T/self" lists "$T/cfg" >"$T/lists.out"; then echo "ok"; else cat "$T/lists.out"; rc=1; fi
+echo "== narc_gfx.c: rotation + NARC_FB =="
+mkdir -p "$T/gfx/drivers"
+cp tests/stubs/*.h "$T/"; cp -r tests/stubs/gfx/video_driver.h "$T/gfx/"; cp src/retroarch/narc_gfx.c "$T/gfx/drivers/"
+gcc -Wall -I"$T" -o "$T/gfx_t" "$T/gfx/drivers/narc_gfx.c" tests/test_gfx.c \
+    -Wl,--wrap=open,--wrap=close,--wrap=mmap,--wrap=ioctl -w 2>&1 | head -20
+"$T/gfx_t" || rc=1
+echo "== share.c: first-boot SHARE partition (S + A133 layouts) =="
+python3 tests/test_share.py | tail -4 || rc=1
+python3 tests/test_share.py >/dev/null || rc=1
+python3 tests/test_gamegear.py || rc=1
+python3 tests/test_genesis.py || rc=1
+python3 tests/test_mastersystem.py || rc=1
+echo "== kernel modules (KMODS_DIR) + compact layout =="
+python3 tests/test_kmods.py >/dev/null && echo ok || rc=1
+exit $rc
+

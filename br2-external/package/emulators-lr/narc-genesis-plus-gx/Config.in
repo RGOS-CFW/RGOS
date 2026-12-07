@@ -1,0 +1,4 @@
+config BR2_PACKAGE_NARC_GENESIS_PLUS_GX
+	bool "narc-genesis-plus-gx"
+	help
+	  Genesis Plus GX libretro core (Game Gear, Master System and Sega Genesis)

@@ -1,0 +1,4 @@
+config BR2_PACKAGE_NARC_RETROARCH
+	bool "narc-retroarch"
+	help
+	  RetroArch with the narc framebuffer driver

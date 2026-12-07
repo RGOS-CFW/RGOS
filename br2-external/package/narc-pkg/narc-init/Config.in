@@ -1,0 +1,5 @@
+config BR2_PACKAGE_NARC_INIT
+	bool "narc-init"
+	help
+	  NarcOS PID 1: mounts, watchdog, first-boot SD card setup,
+	  keeps the launcher running.

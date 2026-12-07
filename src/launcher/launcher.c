@@ -1,0 +1,3338 @@
+/* narc-launcher: the NarcOS frontend. Draws four rounded square buttons (Games, Settings,
+ * Restart, Power off) on the framebuffer, is driven by a serial gamepad, starts RetroArch and
+ * shows the in-game menu. It is started (and restarted) by /init, which also owns the watchdog,
+ * the mounts and the first-boot SD card job. Restart / Power off are requested by exiting with
+ * NARC_EXIT_REBOOT / NARC_EXIT_POWEROFF (see narc.h). */
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <math.h>
+#include <fcntl.h>
+#include <linux/fb.h>
+#include <linux/input.h>
+#include <linux/uinput.h>
+#include <strings.h>
+#include <linux/kd.h>
+#include <linux/watchdog.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/reboot.h>
+#include <sys/wait.h>
+#include <sys/stat.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "narc.h"
+#include "device.h"
+
+/* ------------------------------------------------------------------------
+ * Input configuration
+ *
+ * The TrimUI Smart Pro (A133) and Smart Pro S (T527) have NO evdev gamepad. Their buttons and
+ * sticks hang off two small MCUs that talk to the SoC over UART (the stock OS reads them with
+ * trimui_inputd). Each MCU streams 8-byte frames, 8N1 (19200 baud on the Smart Pro, 9600 on the
+ * Smart Pro S); the port names, baud rate and power GPIOs come from device.h:
+ *
+ *      FF  ??  BTN  xH xL  yH yL  FE        (BTN = button bitmask, x/y = stick)
+ *
+ *   left MCU  (Smart Pro ttyS4):  bit2 UP  bit3 LEFT  bit4 RIGHT  bit5 DOWN
+ *                                 bit0 L1  bit1 L2    bit7 MODE
+ *   right MCU (Smart Pro ttyS3):  bit4 A   bit5 B     bit2 X  bit3 Y
+ *                                 bit6 SELECT  bit7 START  bit0 R1  bit1 R2
+ *
+ * The MCUs (and the stick supply) are switched on through GPIOs, see pad_power_on(). Reading
+ * them at the wrong baud rate yields only 0xE0/0x00 noise; on devices with a fallback baud
+ * rate baud_probe() swaps to it until valid frames show up.
+ *
+ * CON_DEV is the debug UART console: type on any serial terminal:
+ *            a/d or arrows = left/right, Enter or Space = A (select),
+ *            b, q or Backspace = B (back).
+ * ------------------------------------------------------------------------ */
+#define CON_DEV  "/dev/ttyS0"
+#define CON_DEV2 "/dev/ttyAS0"      /* Allwinner BSP naming */
+/* pad MCU ports and baud rate: device.h defaults, overridable from the kernel command line */
+static char pad_dev[2][24] = {"/dev/" DEV_PADL, "/dev/" DEV_PADR};   /* [0] left MCU, [1] right MCU */
+static speed_t pad_baud = DEV_PAD_BAUD, pad_baud_alt = DEV_PAD_BAUD_ALT;
+#define MAX_PWR 8
+static int pwr_num[MAX_PWR], pwr_val[MAX_PWR], npwr;     /* GPIOs set before the pad UARTs open; val < 0 = input */
+#define PAD_START 0xFF         /* first byte of every frame */
+#define PAD_END   0xFE         /* last byte of every frame */
+#define PAD_LEN   8            /* bytes per frame, start and end bytes included */
+#define PAD_BTN   2            /* index of the button byte inside a frame */
+
+enum { K_NONE, K_LEFT, K_RIGHT, K_UP, K_DOWN, K_A, K_B, K_FAV };   /* K_FAV = X: favorite / unfavorite */
+
+static const struct { int bit; int key; } PADL_MAP[] = {
+    {2, K_UP}, {3, K_LEFT}, {4, K_RIGHT}, {5, K_DOWN},
+};
+static const struct { int bit; int key; } PADR_MAP[] = {
+    {4, K_A}, {7, K_A}, {5, K_B},          /* A, START = select; B = back */
+    {2, K_FAV},                            /* X = add / remove favorite */
+};
+#define MAP_N(m) ((int)(sizeof(m) / sizeof((m)[0])))
+
+/* ---- key queue + parsers (no hardware access, testable on the host) ---- */
+static int kq[64], kq_r, kq_w;
+
+static void kpush(int k)
+{
+    if (k == K_NONE || ((kq_w + 1) & 63) == kq_r) return;
+    kq[kq_w] = k;
+    kq_w = (kq_w + 1) & 63;
+}
+
+static int kpop(void)
+{
+    if (kq_r == kq_w) return K_NONE;
+    int k = kq[kq_r];
+    kq_r = (kq_r + 1) & 63;
+    return k;
+}
+
+static int con_state;                        /* 0 idle, 1 got ESC, 2 got ESC [ */
+
+static void console_feed(unsigned char c)
+{
+    if (con_state == 1) { con_state = (c == '[' || c == 'O') ? 2 : 0; return; }
+    if (con_state == 2) {
+        con_state = 0;
+        kpush(c == 'A' ? K_UP : c == 'B' ? K_DOWN : c == 'C' ? K_RIGHT : c == 'D' ? K_LEFT : K_NONE);
+        return;
+    }
+    switch (c) {
+    case 0x1b: con_state = 1; break;
+    case 'a': case 'A': case 'h': kpush(K_LEFT); break;
+    case 'd': case 'D': case 'l': kpush(K_RIGHT); break;
+    case 'w': case 'W': case 'k': kpush(K_UP); break;
+    case 's': case 'S': case 'j': kpush(K_DOWN); break;
+    case '\r': case '\n': case ' ': case 'e': kpush(K_A); break;
+    case 'b': case 'q': case 0x7f: case 0x08: kpush(K_B); break;
+    case 'f': case 'x': kpush(K_FAV); break;
+    }
+}
+
+/* ---- analog sticks ----
+ * Each pad MCU frame carries one stick (the left MCU the left stick, the right MCU the right stick) in
+ * bytes 3..6 (xH xL yH yL). The value format and range are not documented for either device, so they are
+ * learned: the first STICK_CAL frames after boot are averaged as the centre (do not touch the sticks while
+ * the splash is shown), the half range starts at the centre value and grows with the largest deflection
+ * seen, and the result is scaled to -32767..32767 with a 12.5 % dead zone. If the guess about the byte
+ * layout is wrong, narc.stick= picks another one; narc.stickinv= flips axes (see config_load). */
+enum { SF_BE16, SF_LE16, SF_HI8, SF_LO8, SF_OFF };       /* be16: x = b3<<8|b4, y = b5<<8|b6 (default) */
+static int stick_fmt = SF_BE16;
+static unsigned stick_inv = DEV_STICK_INV;               /* bit 0 LX, 1 LY, 2 RX, 3 RY inverted (device.h default) */
+static int clock12;                                      /* Settings > General: 12 hour clock (1) or 24 hour (0) */
+static int flip_x, flip_y;                               /* Settings > Controller: flip X / Y of both sticks (on top of stick_inv) */
+static int bright;                                       /* Settings > General: screen brightness in percent (10..100), 0 = never set: leave the panel alone */
+#define BRIGHT_STEP 10
+static const char *bl_dir = "/sys/class/backlight";      /* test hook */
+
+/* The first backlight that reports max_brightness. Returns its max (>0) and fills `path` with its brightness file, 0 if none. */
+static int bl_find(char *path, size_t n)
+{
+    DIR *d = opendir(bl_dir);
+    if (!d) return 0;
+    int max = 0;
+    struct dirent *e;
+    while (!max && (e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        char p[320], b[32];
+        snprintf(p, sizeof p, "%s/%s/max_brightness", bl_dir, e->d_name);
+        int fd = open(p, O_RDONLY);
+        if (fd < 0) continue;
+        ssize_t r = read(fd, b, sizeof b - 1);
+        close(fd);
+        if (r <= 0) continue;
+        b[r] = 0;
+        max = atoi(b);
+        if (max > 0) snprintf(path, n, "%s/%s/brightness", bl_dir, e->d_name);
+    }
+    closedir(d);
+    return max > 0 ? max : 0;
+}
+
+static int bl_apply(void)                                /* write `bright` to the panel; 0 = done, -1 = no backlight or write failed */
+{
+    char path[352], v[16];
+    int max = bl_find(path, sizeof path);
+    if (!max || bright < BRIGHT_STEP) return -1;
+    int val = (int)((long)max * bright / 100);
+    if (val < 1) val = 1;                                /* never switch the screen off from here */
+    int fd = open(path, O_WRONLY);
+    if (fd < 0) return -1;
+    int len = snprintf(v, sizeof v, "%d\n", val);
+    int ok = write(fd, v, (size_t)len) == len;
+    close(fd);
+    return ok ? 0 : -1;
+}
+#define STICK_CAL 8
+#define STICK_MAX 32767
+struct axis { int n, c, half; long sum; };
+
+static int axis_raw(const unsigned char *win, int fmt, int axis)
+{
+    const unsigned char *b = win + 3 + 2 * axis;
+    switch (fmt) {
+    case SF_BE16: return b[0] << 8 | b[1];
+    case SF_LE16: return b[1] << 8 | b[0];
+    case SF_HI8:  return b[0];
+    case SF_LO8:  return b[1];
+    }
+    return 0;
+}
+
+static int axis_norm(struct axis *a, int v)
+{
+    if (a->n < STICK_CAL) {                              /* still measuring the resting position */
+        a->sum += v; a->n++;
+        a->c = (int)(a->sum / a->n);
+        a->half = a->c >= 64 ? a->c : 127;
+        return 0;
+    }
+    int d = v - a->c, m = d < 0 ? -d : d;
+    if (m > a->half) a->half = m;                        /* the range grows with what the stick really does */
+    int dz = a->half / 8;
+    if (m <= dz) return 0;
+    long o = (long)(m - dz) * STICK_MAX / (a->half - dz);
+    if (o > STICK_MAX) o = STICK_MAX;
+    return d < 0 ? -(int)o : (int)o;
+}
+
+/* menu navigation with a stick: one key press per push past 50 % (joydev convention: y < 0 is up) */
+static void stick_nav(int nav[2], int x, int y)
+{
+    int d[2] = {x < -16384 ? -1 : x > 16384 ? 1 : 0, y < -16384 ? -1 : y > 16384 ? 1 : 0};
+    if (d[0] && d[0] != nav[0]) kpush(d[0] < 0 ? K_LEFT : K_RIGHT);
+    if (d[1] && d[1] != nav[1]) kpush(d[1] < 0 ? K_UP : K_DOWN);
+    nav[0] = d[0]; nav[1] = d[1];
+}
+
+/* every serial port we managed to open, plus every input device */
+#define MAX_PORT 16
+#define MAX_EV 16
+enum { R_MON, R_CON, R_PADL, R_PADR };      /* monitor only / ASCII console keys / left pad MCU / right pad MCU */
+struct port {
+    char name[16];
+    int fd, role;
+    unsigned long rx;
+    unsigned char last[8];
+    int nlast;
+    unsigned char win[PAD_LEN];              /* sliding frame window (pad MCUs) */
+    int nwin;
+    unsigned char prev;                      /* previous button byte, for press edges */
+    unsigned long frames;                    /* valid pad frames seen (pad MCUs) */
+    unsigned long probe_rx;                  /* rx count when the baud rate was last (re)checked */
+    int baud_alt;                            /* 1 = running at the fallback baud rate */
+    struct axis ax[2];                       /* stick calibration (x, y) */
+    int sx, sy, nav[2];                      /* stick position -32767..32767, menu-navigation state */
+};
+static struct port ports[MAX_PORT];
+static int nports;
+static char cfg_note[64];                  /* set when kernel command line overrides are active */
+static char fb_note[80];                   /* display geometry, for the diagnostics screen */
+static char fb_env[48];                    /* "WxH:STRIDE:ROT", handed to RetroArch as NARC_FB */
+static unsigned long ev_total __attribute__((unused));   /* evdev key presses seen */
+static int ev_lastcode __attribute__((unused));
+static int ev_fd[MAX_EV];
+static char ev_name[MAX_EV][40];
+static unsigned long ev_cnt[MAX_EV];
+
+/* Feed one byte from a pad MCU. A frame is any 8 consecutive bytes that start with
+ * 0xFF and end with 0xFE; the window slides one byte at a time so we re-sync by
+ * ourselves after noise or a start-up in the middle of a frame. Acts on press edges. */
+static void pad_feed(struct port *p, unsigned char c)
+{
+    if (p->nwin == PAD_LEN) { memmove(p->win, p->win + 1, PAD_LEN - 1); p->win[PAD_LEN - 1] = c; }
+    else p->win[p->nwin++] = c;
+    if (p->nwin < PAD_LEN || p->win[0] != PAD_START || p->win[PAD_LEN - 1] != PAD_END) return;
+    p->nwin = 0;                                     /* frame consumed */
+    p->frames++;
+
+    unsigned char now = p->win[PAD_BTN], edge = now & (unsigned char)~p->prev;
+    p->prev = now;
+    if (p->role == R_PADL) {
+        for (int i = 0; i < MAP_N(PADL_MAP); i++) if (edge & (1u << PADL_MAP[i].bit)) kpush(PADL_MAP[i].key);
+    } else {
+        for (int i = 0; i < MAP_N(PADR_MAP); i++) if (edge & (1u << PADR_MAP[i].bit)) kpush(PADR_MAP[i].key);
+    }
+    if (stick_fmt != SF_OFF) {
+        int x = axis_norm(&p->ax[0], axis_raw(p->win, stick_fmt, 0));
+        int y = axis_norm(&p->ax[1], axis_raw(p->win, stick_fmt, 1));
+        unsigned inv = p->role == R_PADL ? stick_inv & 3 : (stick_inv >> 2) & 3;
+        if (inv & 1) x = -x;
+        if (inv & 2) y = -y;
+        if (flip_x) x = -x;
+        if (flip_y) y = -y;
+        p->sx = x; p->sy = y;
+        stick_nav(p->nav, x, y);
+    }
+}
+
+/* ---- framebuffer ---- */
+struct fbi {
+    unsigned char *p;
+    int w, h, bpp, stride;
+    int ro, rl, go, gl, bo, bl;          /* colour channel offset / length */
+};
+
+typedef struct { int r, g, b; } rgb;
+#define RGB(R, G, B) ((rgb){(R), (G), (B)})
+
+static struct fbi *CV;
+static int ROT, LW, LH;                  /* LW x LH = logical (rotated) size */
+static int GX;                           /* horizontal offset of everything drawn (screen transitions) */
+static int CL0 = 0, CL1 = 1 << 20;       /* only logical rows CL0 <= y < CL1 are drawn (scrolling lists) */
+
+static uint32_t pack(int r, int g, int b)
+{
+    uint32_t c = ((uint32_t)(r >> (8 - CV->rl)) << CV->ro) |
+                 ((uint32_t)(g >> (8 - CV->gl)) << CV->go) |
+                 ((uint32_t)(b >> (8 - CV->bl)) << CV->bo);
+    if (CV->bpp == 32) {      /* alpha/padding bits fully on: the display engine treats alpha 0 as transparent */
+        uint32_t m = (((1u << CV->rl) - 1) << CV->ro) | (((1u << CV->gl) - 1) << CV->go) |
+                     (((1u << CV->bl) - 1) << CV->bo);
+        c |= ~m;
+    }
+    return c;
+}
+
+static void put(int px, int py, uint32_t c)
+{
+    if (px < 0 || py < 0 || px >= CV->w || py >= CV->h) return;
+    unsigned char *q = CV->p + (size_t)py * CV->stride + (size_t)px * (CV->bpp / 8);
+    for (int i = 0; i < CV->bpp / 8; i++) q[i] = (c >> (8 * i)) & 0xFF;
+}
+
+/* logical (rotated) coordinates -> physical pixel */
+static void lput(int x, int y, uint32_t c)
+{
+    x += GX;
+    if (y < CL0 || y >= CL1) return;
+    switch (ROT) {
+    case 90:  put(CV->w - 1 - y, x, c); break;
+    case 180: put(CV->w - 1 - x, CV->h - 1 - y, c); break;
+    case 270: put(y, CV->h - 1 - x, c); break;
+    default:  put(x, y, c);
+    }
+}
+
+static void begin_frame(struct fbi *f, int rot)
+{
+    CV = f;
+    ROT = rot;
+    LW = (rot == 90 || rot == 270) ? f->h : f->w;
+    LH = (rot == 90 || rot == 270) ? f->w : f->h;
+}
+
+static rgb mixc(rgb a, rgb b, float t)   /* t = how much of a */
+{
+    return RGB(b.r + (int)((a.r - b.r) * t + 0.5f), b.g + (int)((a.g - b.g) * t + 0.5f),
+               b.b + (int)((a.b - b.b) * t + 0.5f));
+}
+
+static void fill_rect(int x, int y, int w, int h, rgb c)
+{
+    x += GX;
+    if (y < CL0) { h -= CL0 - y; y = CL0; }
+    if (y + h > CL1) h = CL1 - y;
+    if (w <= 0 || h <= 0) return;
+    int px, py, pw, ph;                      /* logical rect -> physical rect */
+    switch (ROT) {
+    case 90:  px = CV->w - (y + h); py = x; pw = h; ph = w; break;
+    case 180: px = CV->w - (x + w); py = CV->h - (y + h); pw = w; ph = h; break;
+    case 270: px = y; py = CV->h - (x + w); pw = h; ph = w; break;
+    default:  px = x; py = y; pw = w; ph = h;
+    }
+    if (px < 0) { pw += px; px = 0; }
+    if (py < 0) { ph += py; py = 0; }
+    if (px + pw > CV->w) pw = CV->w - px;
+    if (py + ph > CV->h) ph = CV->h - py;
+    if (pw <= 0 || ph <= 0) return;
+
+    uint32_t v = pack(c.r, c.g, c.b);
+    int bp = CV->bpp / 8;
+    for (int j = 0; j < ph; j++) {
+        unsigned char *row = CV->p + (size_t)(py + j) * CV->stride + (size_t)px * bp;
+        if (bp == 4) { uint32_t *d = (uint32_t *)row; for (int i = 0; i < pw; i++) d[i] = v; }
+        else if (bp == 2) { uint16_t *d = (uint16_t *)row; for (int i = 0; i < pw; i++) d[i] = (uint16_t)v; }
+        else for (int i = 0; i < pw; i++)
+            for (int k = 0; k < bp; k++) row[i * bp + k] = (v >> (8 * k)) & 0xFF;
+    }
+}
+
+/* one anti-aliased pixel of a rounded rectangle, blended over a known flat background */
+static void rr_px(int px, int py, int x, int y, int w, int h, int r, rgb c, rgb bg)
+{
+    float cx = px + 0.5f, cy = py + 0.5f;
+    float dx = x + r - cx, t = cx - (x + w - r);
+    if (t > dx) dx = t;
+    float dy = y + r - cy;
+    t = cy - (y + h - r);
+    if (t > dy) dy = t;
+    if (dx < 0) dx = 0;
+    if (dy < 0) dy = 0;
+    float cov = 0.5f - (sqrtf(dx * dx + dy * dy) - r);
+    if (cov <= 0) return;
+    if (cov > 1) cov = 1;
+    rgb m = mixc(c, bg, cov);
+    lput(px, py, pack(m.r, m.g, m.b));
+}
+
+/* everything outside the four r x r corner squares is fully covered: fill it as solid rects */
+static void rrect(int x, int y, int w, int h, int r, rgb c, rgb bg)
+{
+    if (r < 0 || w <= 2 * r || h <= 2 * r) {
+        for (int py = y; py < y + h; py++)
+            for (int px = x; px < x + w; px++) rr_px(px, py, x, y, w, h, r, c, bg);
+        return;
+    }
+    fill_rect(x + r, y, w - 2 * r, h, c);
+    fill_rect(x, y + r, r, h - 2 * r, c);
+    fill_rect(x + w - r, y + r, r, h - 2 * r, c);
+    for (int j = 0; j < r; j++)
+        for (int i = 0; i < r; i++) {
+            rr_px(x + i, y + j, x, y, w, h, r, c, bg);
+            rr_px(x + w - r + i, y + j, x, y, w, h, r, c, bg);
+            rr_px(x + i, y + h - r + j, x, y, w, h, r, c, bg);
+            rr_px(x + w - r + i, y + h - r + j, x, y, w, h, r, c, bg);
+        }
+}
+
+/* ---- 5x7 font ---- */
+static const char FCHARS[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:/.-<>()',!_&%*";
+static const uint8_t FROWS[][7] = {
+    {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}, {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E},
+    {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E}, {0x1E,0x11,0x11,0x11,0x11,0x11,0x1E},
+    {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}, {0x1F,0x10,0x10,0x1E,0x10,0x10,0x10},
+    {0x0E,0x11,0x10,0x17,0x11,0x11,0x0E}, {0x11,0x11,0x11,0x1F,0x11,0x11,0x11},
+    {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E}, {0x07,0x02,0x02,0x02,0x02,0x12,0x0C},
+    {0x11,0x12,0x14,0x18,0x14,0x12,0x11}, {0x10,0x10,0x10,0x10,0x10,0x10,0x1F},
+    {0x11,0x1B,0x15,0x15,0x11,0x11,0x11}, {0x11,0x19,0x15,0x13,0x11,0x11,0x11},
+    {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E}, {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10},
+    {0x0E,0x11,0x11,0x11,0x15,0x12,0x0D}, {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11},
+    {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}, {0x1F,0x04,0x04,0x04,0x04,0x04,0x04},
+    {0x11,0x11,0x11,0x11,0x11,0x11,0x0E}, {0x11,0x11,0x11,0x11,0x11,0x0A,0x04},
+    {0x11,0x11,0x11,0x15,0x15,0x15,0x0A}, {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11},
+    {0x11,0x11,0x0A,0x04,0x04,0x04,0x04}, {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F},
+    /* 0-9 */
+    {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E}, {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E},
+    {0x0E,0x11,0x01,0x02,0x04,0x08,0x1F}, {0x1F,0x02,0x04,0x02,0x01,0x11,0x0E},
+    {0x02,0x06,0x0A,0x12,0x1F,0x02,0x02}, {0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E},
+    {0x06,0x08,0x10,0x1E,0x11,0x11,0x0E}, {0x1F,0x01,0x02,0x04,0x08,0x08,0x08},
+    {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}, {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C},
+    /* : / . - < > */
+    {0x00,0x0C,0x0C,0x00,0x0C,0x0C,0x00}, {0x01,0x01,0x02,0x04,0x08,0x10,0x10},
+    {0x00,0x00,0x00,0x00,0x00,0x0C,0x0C}, {0x00,0x00,0x00,0x1F,0x00,0x00,0x00},
+    {0x01,0x02,0x04,0x08,0x04,0x02,0x01}, {0x10,0x08,0x04,0x02,0x04,0x08,0x10},
+    /* ( ) ' , ! _ & (then %) */
+    {0x02,0x04,0x08,0x08,0x08,0x04,0x02}, {0x08,0x04,0x02,0x02,0x02,0x04,0x08},
+    {0x0C,0x04,0x08,0x00,0x00,0x00,0x00}, {0x00,0x00,0x00,0x00,0x0C,0x04,0x08},
+    {0x04,0x04,0x04,0x04,0x04,0x00,0x04}, {0x00,0x00,0x00,0x00,0x00,0x00,0x1F},
+    {0x0C,0x12,0x14,0x08,0x15,0x12,0x0D},
+    /* % * */
+    {0x19,0x19,0x02,0x04,0x08,0x13,0x13}, {0x00,0x15,0x0E,0x1F,0x0E,0x15,0x00},
+};
+_Static_assert(sizeof FROWS / 7 == sizeof FCHARS - 1, "font table size mismatch");
+
+static int text_w(const char *s, int sc)
+{
+    int n = (int)strlen(s);
+    return n ? (n * 6 - 1) * sc : 0;
+}
+
+static void text(int x, int y, int sc, const char *s, rgb c)
+{
+    for (; *s; s++, x += 6 * sc) {
+        int ch = toupper((unsigned char)*s);
+        const char *p = ch ? strchr(FCHARS, ch) : NULL;
+        if (!p) continue;
+        const uint8_t *g = FROWS[p - FCHARS];
+        for (int r = 0; r < 7; r++)
+            for (int k = 0; k < 5; k++)
+                if ((g[r] >> (4 - k)) & 1) fill_rect(x + k * sc, y + r * sc, sc, sc, c);
+    }
+}
+
+__attribute__((unused)) static void text_c(int cx, int y, int sc, const char *s, rgb c)
+{
+    text(cx - text_w(s, sc) / 2, y, sc, s, c);
+}
+
+/* ---- smooth text ----
+ * font.h (tools/gen_font.py) holds Inter as 8-bit coverage bitmaps at a few sizes. A glyph is blended
+ * over the colour it is drawn on, so callers pass that background. Sizes are given for a 720 px high
+ * screen and scale with LH; the nearest generated size of the same face is used. The old 5x7 font
+ * above is only left for the diagnostics block. */
+#include "font.h"
+enum { FT_SMALL, FT_BODY, FT_LABEL, FT_TITLE, FT_MARK, NFT };
+static const struct { int face, px; } FT_SPEC[NFT] = {{0, 20}, {0, 28}, {1, 26}, {1, 44}, {1, 84}};
+
+static const struct fdef *ft_get(int ft)
+{
+    int want = FT_SPEC[ft].px * (LH > 0 ? LH : 720) / 720, best = 0, bd = 1 << 30;
+    for (int i = 0; i < (int)(sizeof FONTS / sizeof FONTS[0]); i++) {
+        if (FONTS[i].face != FT_SPEC[ft].face || (FONTS[i].px >= 80) != (ft == FT_MARK)) continue;   /* 84 px = wordmark letters only */
+        int d = abs(FONTS[i].px - want);
+        if (d < bd) { bd = d; best = i; }
+    }
+    return &FONTS[best];
+}
+
+static int fcap(int ft) { return ft_get(ft)->cap; }
+
+static int ftext_w(int ft, const char *s)
+{
+    const struct fdef *f = ft_get(ft);
+    int a = 0;
+    for (; *s; s++) {
+        unsigned c = (unsigned char)*s;
+        if (c >= 32 && c <= 126) a += f->g[c - 32].adv;
+    }
+    return (a + 8) / 16;
+}
+
+static void ftext(int ft, int x, int base, const char *s, rgb fg, rgb bg)   /* x = left edge, base = baseline */
+{
+    const struct fdef *f = ft_get(ft);
+    uint32_t solid = pack(fg.r, fg.g, fg.b);
+    int acc = 0;
+    for (; *s; s++) {
+        unsigned c = (unsigned char)*s;
+        if (c < 32 || c > 126) continue;
+        const struct fglyph *g = &f->g[c - 32];
+        int gx = x + (acc + 8) / 16 + g->xo, gy = base - g->yo;
+        acc += g->adv;
+        if (!g->w || g->off == 0xFFFFFFFFu) continue;
+        const uint8_t *b = FBITS + g->off;
+        for (int j = 0; j < g->h; j++)
+            for (int i = 0; i < g->w; i++) {
+                int a = *b++;
+                if (!a) continue;
+                if (a >= 250) { lput(gx + i, gy + j, solid); continue; }
+                lput(gx + i, gy + j, pack(bg.r + (fg.r - bg.r) * a / 255, bg.g + (fg.g - bg.g) * a / 255,
+                                           bg.b + (fg.b - bg.b) * a / 255));
+            }
+    }
+}
+
+/* cy = middle of the capital letters */
+static void ftext_l(int ft, int x, int cy, const char *s, rgb fg, rgb bg) { ftext(ft, x, cy + fcap(ft) / 2, s, fg, bg); }
+static void ftext_c(int ft, int cx, int cy, const char *s, rgb fg, rgb bg) { ftext_l(ft, cx - ftext_w(ft, s) / 2, cy, s, fg, bg); }
+static void ftext_r(int ft, int xr, int cy, const char *s, rgb fg, rgb bg) { ftext_l(ft, xr - ftext_w(ft, s), cy, s, fg, bg); }
+
+/* shorten s (in a buffer of cap bytes) with "..." until it is at most maxw pixels wide */
+static void fit_text(char *s, size_t cap, int ft, int maxw)
+{
+    if (ftext_w(ft, s) <= maxw) return;
+    char t[160];
+    for (size_t n = strlen(s); n > 0; n--) {
+        snprintf(t, sizeof t, "%.*s...", (int)n - 1, s);
+        if (ftext_w(ft, t) <= maxw || n == 1) { snprintf(s, cap, "%s", t); return; }
+    }
+}
+
+/* ---- icons: boolean shapes in a unit box (u,v in -0.5..0.5, v down), 3x3 supersampled ---- */
+enum { I_GAMES, I_SETTINGS, I_RESTART, I_POWER, I_STAR, I_CLOCK, NICON };
+
+static int in_tri(float px, float py, float ax, float ay, float bx, float by, float cx, float cy)
+{
+    float d1 = (px - bx) * (ay - by) - (ax - bx) * (py - by);
+    float d2 = (px - cx) * (by - cy) - (bx - cx) * (py - cy);
+    float d3 = (px - ax) * (cy - ay) - (cx - ax) * (py - ay);
+    int neg = d1 < 0 || d2 < 0 || d3 < 0, pos = d1 > 0 || d2 > 0 || d3 > 0;
+    return !(neg && pos);
+}
+
+static int in_ring(float u, float v, float r, float t)
+{
+    float d2 = u * u + v * v, lo = r - t / 2, hi = r + t / 2;
+    return d2 >= lo * lo && d2 <= hi * hi;
+}
+
+static int in_poly(float u, float v, const float *px, const float *py, int n)   /* even-odd rule */
+{
+    int in = 0;
+    for (int i = 0, j = n - 1; i < n; j = i++)
+        if (((py[i] > v) != (py[j] > v)) && (u < (px[j] - px[i]) * (v - py[i]) / (py[j] - py[i]) + px[i])) in = !in;
+    return in;
+}
+
+static int icon_in(int kind, float u, float v)
+{
+    switch (kind) {
+    case I_GAMES: {
+        float au = u < 0 ? -u : u, av = v < 0 ? -v : v;
+        float dx = au - (0.50f - 0.22f), dy = av - (0.28f - 0.22f);
+        if (dx < 0) dx = 0;
+        if (dy < 0) dy = 0;
+        if (dx * dx + dy * dy > 0.22f * 0.22f) return 0;            /* pad body */
+        float du = u + 0.24f;                                       /* d-pad cut-out */
+        if ((du > -0.13f && du < 0.13f && v > -0.04f && v < 0.04f) ||
+            (du > -0.04f && du < 0.04f && v > -0.13f && v < 0.13f)) return 0;
+        float a = u - 0.15f, b = v - 0.06f, c = u - 0.28f, d = v + 0.06f;   /* face buttons */
+        if (a * a + b * b < 0.065f * 0.065f || c * c + d * d < 0.065f * 0.065f) return 0;
+        return 1;
+    }
+    case I_SETTINGS: {
+        float d2 = u * u + v * v;
+        if (d2 < 0.13f * 0.13f) return 0;                           /* hole */
+        if (d2 <= 0.33f * 0.33f) return 1;                          /* body */
+        static const float C[4] = {1.0f, 0.7071f, 0.0f, -0.7071f};
+        static const float S[4] = {0.0f, 0.7071f, 1.0f, 0.7071f};
+        for (int k = 0; k < 4; k++) {                               /* 8 teeth */
+            float ru = u * C[k] + v * S[k], rv = -u * S[k] + v * C[k];
+            if (ru > -0.46f && ru < 0.46f && rv > -0.09f && rv < 0.09f) return 1;
+        }
+        return 0;
+    }
+    case I_RESTART: {
+        if (u > 0 && v < 0 && -v < u * 0.9f) goto arrow;            /* gap in the ring */
+        if (in_ring(u, v, 0.32f, 0.11f)) return 1;
+    arrow: {
+            const float px = 0.2378f, py = -0.2141f;                /* ring point at ~42 deg */
+            const float tx = 0.669f, ty = 0.743f, rx = 0.743f, ry = -0.669f;
+            return in_tri(u, v, px + tx * 0.16f, py + ty * 0.16f,
+                          px + rx * 0.16f, py + ry * 0.16f, px - rx * 0.16f, py - ry * 0.16f);
+        }
+    }
+    case I_POWER:
+        if (u > -0.055f && u < 0.055f && v > -0.42f && v < -0.04f) return 1;   /* bar */
+        if (u > -0.14f && u < 0.14f && v < 0) return 0;                          /* gap */
+        return in_ring(u, v, 0.30f, 0.11f);
+    case I_STAR: {                                                  /* 5 pointed star, alternating outer/inner vertices */
+        static const float D[10][2] = {{0.0f, -1.0f}, {0.5878f, -0.8090f}, {0.9511f, -0.3090f}, {0.9511f, 0.3090f},
+                                       {0.5878f, 0.8090f}, {0.0f, 1.0f}, {-0.5878f, 0.8090f}, {-0.9511f, 0.3090f},
+                                       {-0.9511f, -0.3090f}, {-0.5878f, -0.8090f}};
+        float px[10], py[10];
+        for (int k = 0; k < 10; k++) {
+            float r = (k & 1) ? 0.19f : 0.48f;
+            px[k] = D[k][0] * r;
+            py[k] = D[k][1] * r + 0.03f;
+        }
+        return in_poly(u, v, px, py, 10);
+    }
+    case I_CLOCK:                                                   /* ring with two hands */
+        if (in_ring(u, v, 0.37f, 0.10f)) return 1;
+        if (u > -0.05f && u < 0.05f && v > -0.26f && v < 0.05f) return 1;
+        return v > -0.05f && v < 0.05f && u > -0.05f && u < 0.21f;
+    }
+    return 0;
+}
+
+static int icon_hit(int kind, int px, int py, int sz)
+{
+    int hit = 0;
+    for (int sy = 0; sy < 3; sy++)
+        for (int sx = 0; sx < 3; sx++)
+            hit += icon_in(kind, (px + (sx + 0.5f) / 3) / sz - 0.5f, (py + (sy + 0.5f) / 3) / sz - 0.5f);
+    return hit;
+}
+
+static unsigned char *icon_tab[NICON];       /* coverage (0..9) per pixel, computed once per icon and size */
+static int icon_tab_sz[NICON];
+
+static void icon(int kind, int cx, int cy, int sz, rgb fg, rgb bg)
+{
+    unsigned char *tab = icon_tab_sz[kind] == sz ? icon_tab[kind] : NULL;
+    if (!tab) {
+        free(icon_tab[kind]);
+        icon_tab[kind] = tab = malloc((size_t)sz * sz);
+        icon_tab_sz[kind] = tab ? sz : 0;
+        if (tab)
+            for (int py = 0; py < sz; py++)
+                for (int px = 0; px < sz; px++) tab[py * sz + px] = (unsigned char)icon_hit(kind, px, py, sz);
+    }
+    for (int py = 0; py < sz; py++)
+        for (int px = 0; px < sz; px++) {
+            int hit = tab ? tab[py * sz + px] : icon_hit(kind, px, py, sz);
+            if (hit) {
+                rgb m = mixc(fg, bg, hit / 9.0f);
+                lput(cx - sz / 2 + px, cy - sz / 2 + py, pack(m.r, m.g, m.b));
+            }
+        }
+}
+
+/* ---- launcher UI ---- */
+enum { SC_HOME, SC_GAMES, SC_SETTINGS, SC_ROMS, SC_SPLASH, SC_GENERAL, SC_TZ, SC_FAV, SC_HIST, SC_CONTROLLER };
+enum { HB_GAMES, HB_FAV, HB_HIST, HB_SETTINGS, HB_RESTART, HB_POWER, NBTN };   /* home buttons, row by row */
+#define HB_PER_ROW 3
+static const char *const BTN_LABEL[NBTN] = {"Games", "Favorites", "History", "Settings", "Restart", "Power off"};
+static const int BTN_ICON[NBTN] = {I_GAMES, I_STAR, I_CLOCK, I_SETTINGS, I_RESTART, I_POWER};
+
+static const rgb C_BG = {10, 11, 16}, C_BTN = {34, 37, 50}, C_BTN_FG = {214, 220, 235};
+static const rgb C_SEL = {238, 242, 252}, C_SEL_FG = {16, 20, 36}, C_RING = {88, 166, 255};
+static const rgb C_DIM = {112, 118, 140}, C_TITLE = {255, 255, 255};
+static const rgb C_CARD = {23, 26, 38}, C_BG_TOP = {18, 21, 32}, C_BG_BOT = {8, 9, 13};
+static const rgb C_TRACK_BAR = {36, 40, 56};
+static const rgb C_SEL_DIM = {96, 104, 130}, C_TRACK = {64, 70, 92}, C_TRACK_HI = {150, 158, 182};
+
+#define STATUS_CY (LH * 58 / 1000)                        /* status bar (clock, battery, toast) centre line */
+#define STATUS_X (LW * 5 / 100)
+
+/* ---- animation ----
+ * Nothing runs on a timer: the main loop sets ui_dt (seconds since the previous frame) and every
+ * animated value is moved towards its target while it is drawn. ui_busy is set while anything is
+ * still moving, which keeps the loop drawing frames; once all values have arrived it drops back to
+ * redrawing only on input. ui_snap jumps straight to the targets (host tests, screenshots). */
+static float ui_dt;
+static int ui_snap, ui_busy;
+
+static float follow(float cur, float tgt, float k)       /* exponential approach, k = speed (1/s) */
+{
+    if (ui_snap) return tgt;
+    float d = tgt - cur;
+    if (d > -0.004f && d < 0.004f) return tgt;
+    ui_busy = 1;
+    return cur + d * (1.0f - expf(-k * ui_dt));
+}
+
+static float tr_x;                                       /* screen slide-in: 1 -> 0 */
+static int tr_dir = 1;                                   /* +1 = new screen comes in from the right */
+static float hp[8];                                      /* home buttons: 0 = idle, 1 = selected */
+static int hp_init;
+static float splash_prog;                                /* 0..1, the bar on the splash screen */
+
+static rgb bg_at(int y)                                  /* vertical background gradient */
+{
+    if (LH < 2) return C_BG;
+    if (y < 0) y = 0;
+    if (y > LH - 1) y = LH - 1;
+    return mixc(C_BG_TOP, C_BG_BOT, 1.0f - (float)y / (float)(LH - 1));
+}
+
+static void draw_bg(void)
+{
+    for (int y = 0; y < LH; y++) fill_rect(0, y, LW, 1, bg_at(y));
+}
+
+/* chevron "> " or "< " in a sz x sz box, supersampled; fg over bg */
+static void chev(int cx, int cy, int sz, int dir, rgb fg, rgb bg)
+{
+    for (int py = 0; py < sz; py++)
+        for (int px = 0; px < sz; px++) {
+            int hit = 0;
+            for (int sy = 0; sy < 3; sy++)
+                for (int sx = 0; sx < 3; sx++) {
+                    float u = (px + (sx + 0.5f) / 3) / sz, v = (py + (sy + 0.5f) / 3) / sz;
+                    if (dir < 0) u = 1.0f - u;
+                    /* two strokes: (0.25,0.1)-(0.75,0.5) and (0.75,0.5)-(0.25,0.9), half width 0.12 */
+                    float d1, d2;
+                    {
+                        float ax = 0.25f, ay = 0.1f, bx = 0.75f, by = 0.5f;
+                        float t = ((u - ax) * (bx - ax) + (v - ay) * (by - ay)) / ((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+                        t = t < 0 ? 0 : t > 1 ? 1 : t;
+                        float qx = ax + t * (bx - ax) - u, qy = ay + t * (by - ay) - v;
+                        d1 = qx * qx + qy * qy;
+                        ax = 0.75f; ay = 0.5f; bx = 0.25f; by = 0.9f;
+                        t = ((u - ax) * (bx - ax) + (v - ay) * (by - ay)) / ((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+                        t = t < 0 ? 0 : t > 1 ? 1 : t;
+                        qx = ax + t * (bx - ax) - u; qy = ay + t * (by - ay) - v;
+                        d2 = qx * qx + qy * qy;
+                    }
+                    if (d1 < 0.12f * 0.12f || d2 < 0.12f * 0.12f) hit++;
+                }
+            if (hit) {
+                rgb m = mixc(fg, bg, hit / 9.0f);
+                lput(cx - sz / 2 + px, cy - sz / 2 + py, pack(m.r, m.g, m.b));
+            }
+        }
+}
+
+/* on/off switch; knob = 0..1 position (also fades the track colour) */
+static void draw_switch(int x, int cy, int w, int h, float knob, rgb off, rgb bg)
+{
+    int y = cy - h / 2;
+    rrect(x, y, w, h, h / 2, mixc(C_RING, off, knob), bg);
+    int d = h - 6, kx = x + 3 + (int)(knob * (w - h) + 0.5f);
+    rrect(kx, y + 3, d, d, d / 2, C_TITLE, mixc(C_RING, off, knob));
+}
+
+/* key hints: "A=Select,B=Back"; "<>" draws left/right arrows. Centred on cx at height cy. */
+static void draw_hints(int cx, int cy, const char *spec)
+{
+    int ph = fcap(FT_SMALL) + LH * 16 / 720, gi = LH * 10 / 720, go = LH * 34 / 720;
+    int kw[8], lw[8], n = 0;
+    char key[8][4], lab[8][32];
+    for (const char *p = spec; *p && n < 8;) {
+        const char *e = strchr(p, ',');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        const char *eq = memchr(p, '=', len);
+        if (eq) {
+            snprintf(key[n], sizeof key[n], "%.*s", (int)(eq - p) > 2 ? 2 : (int)(eq - p), p);
+            snprintf(lab[n], sizeof lab[n], "%.*s", (int)(p + len - eq - 1) > 31 ? 31 : (int)(p + len - eq - 1), eq + 1);
+            int kwid = ftext_w(FT_SMALL, key[n]) + ph * 7 / 10;
+            kw[n] = !strcmp(key[n], "<>") ? ph * 17 / 10 : kwid > ph ? kwid : ph;
+            lw[n] = ftext_w(FT_SMALL, lab[n]);
+            n++;
+        }
+        p = e ? e + 1 : p + len;
+    }
+    int tot = (n - 1) * go;
+    for (int i = 0; i < n; i++) tot += kw[i] + gi + lw[i];
+    int x = cx - tot / 2;
+    rgb bg = bg_at(cy);
+    for (int i = 0; i < n; i++) {
+        rrect(x, cy - ph / 2, kw[i], ph, ph / 3, C_BTN, bg);
+        if (!strcmp(key[i], "<>")) {
+            int cs = ph * 45 / 100;
+            chev(x + kw[i] / 4 + 1, cy, cs, -1, C_BTN_FG, C_BTN);
+            chev(x + kw[i] * 3 / 4 - 1, cy, cs, 1, C_BTN_FG, C_BTN);
+        } else {
+            ftext_c(FT_SMALL, x + kw[i] / 2, cy, key[i], C_BTN_FG, C_BTN);
+        }
+        x += kw[i] + gi;
+        ftext_l(FT_SMALL, x, cy, lab[i], C_DIM, bg);
+        x += lw[i] + go;
+    }
+}
+
+/* toast line above the hints: the last status message */
+static void draw_toast(int cy, const char *msg)
+{
+    int w = ftext_w(FT_SMALL, msg) + LH * 44 / 720, h = fcap(FT_SMALL) + LH * 20 / 720;
+    rgb bg = bg_at(cy);
+    rrect(LW / 2 - w / 2, cy - h / 2, w, h, h / 2, C_CARD, bg);
+    ftext_c(FT_SMALL, LW / 2, cy, msg, C_RING, C_CARD);
+}
+
+/* ---- systems and game lists (Games menu) ----
+ * ROMs live on the exFAT "SHARE" partition, mounted at /share: /share/roms/<dir>/<file>. */
+struct sysdef { const char *name, *dir, *core, *exts, *aspect; };
+static const struct sysdef SYSTEMS[] = {
+    /* name, rom folder, libretro core, extensions, display aspect ratio */
+    {"NES", "nes", "/lib/fceumm_libretro.so", ".nes .fds .unf .unif .zip", "1.3333"},
+    {"Atari 2600", "atari2600", "/lib/stella2014_libretro.so", ".a26 .bin .zip", "1.3333"},
+    {"Atari 5200", "atari5200", "/lib/a5200_libretro.so", ".a52 .bin .car .zip", "1.3333"},
+    {"Atari 7800", "atari7800", "/lib/prosystem_libretro.so", ".a78 .bin .zip", "1.3333"},
+    {"Game Boy", "gb", "/lib/gambatte_libretro.so", ".gb .dmg .zip", "1.1111"},          /* 160x144, square pixels */
+    {"Game Boy Color", "gbc", "/lib/gambatte_libretro.so", ".gbc .zip", "1.1111"},
+    {"Game Boy Advance", "gba", "/lib/mgba_libretro.so", ".gba .agb .zip", "1.5"},   /* 240x160 */
+    {"Game Gear", "gamegear", "/lib/genesis_plus_gx_libretro.so", ".gg .bin .zip", "1.1111"}, /* 160x144 */
+    {"Sega Master System", "mastersystem", "/lib/genesis_plus_gx_libretro.so", ".sms .bin .zip", "1.3333"}, /* 256x192, 4:3 */
+    {"Sega Genesis", "genesis", "/lib/genesis_plus_gx_libretro.so", ".md .mdx .gen .smd .bin .zip", "1.3333"}, /* Mega Drive, 4:3 */
+    {"Capcom CPS1", "cps1", "/lib/fbalpha2012_cps1_libretro.so", ".zip", "1.3333"},
+    {"Capcom CPS2", "cps2", "/lib/fbalpha2012_cps2_libretro.so", ".zip", "1.3333"},
+    {"Capcom CPS3", "cps3", "/lib/fbalpha2012_cps3_libretro.so", ".zip", "1.3333"},
+    {"FBNeo", "fbneo", "/lib/fbneo_libretro.so", ".zip .7z", "1.3333"},
+};
+#define NSYS ((int)(sizeof SYSTEMS / sizeof SYSTEMS[0]))
+#define SHARE_MNT "/share"
+#define MAX_ROMS 1024
+static char rom_name[MAX_ROMS][96];
+static int rom_n, rom_sel, rom_top, sys_sel, sys_top, share_mounted;
+static int vis_sys[NSYS], vis_n, sys_pos;   /* Games menu: only systems with at least one game; sys_sel = vis_sys[sys_pos] */
+static char status_msg[64];
+
+/* ---- favorites and history ----
+ * Both are plain text files on the SHARE partition (SHARE/config/favorites.txt, history.txt), one
+ * "<rom folder>/<file name>" per line. Favorites are kept sorted (system, then name); history is
+ * newest first and holds the last MAX_HIST distinct games. */
+struct recent { int sys; char rom[96]; };
+#define MAX_FAV 128
+#define MAX_HIST 30
+static struct recent fav[MAX_FAV], hist[MAX_HIST];
+static int fav_n, hist_n, fav_sel, fav_top, hist_sel, hist_top, lists_loaded;
+static int cur_sys = -1;                                /* the game started last (for "restart game") */
+static char cur_rom[96];
+
+static int fav_find(int s, const char *rom)
+{
+    for (int i = 0; i < fav_n; i++)
+        if (fav[i].sys == s && !strcmp(fav[i].rom, rom)) return i;
+    return -1;
+}
+
+static int ext_ok(const char *name, const char *exts)
+{
+    const char *dot = strrchr(name, '.');
+    if (!dot) return 0;
+    size_t n = strlen(dot);
+    for (const char *p = exts; *p;) {
+        while (*p == ' ') p++;
+        const char *e = p;
+        while (*e && *e != ' ') e++;
+        if ((size_t)(e - p) == n && !strncasecmp(dot, p, n)) return 1;
+        p = e;
+    }
+    return 0;
+}
+
+static int name_cmp(const void *a, const void *b) { return strcasecmp(a, b); }
+
+__attribute__((unused)) static void scan_roms(int s)
+{
+    char path[128];
+    rom_n = rom_sel = rom_top = 0;
+    snprintf(path, sizeof path, SHARE_MNT "/roms/%s", SYSTEMS[s].dir);
+    DIR *d = opendir(path);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) && rom_n < MAX_ROMS) {
+        if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof rom_name[0]) continue;
+        if (e->d_type == DT_DIR || !ext_ok(e->d_name, SYSTEMS[s].exts)) continue;
+        strcpy(rom_name[rom_n++], e->d_name);
+    }
+    closedir(d);
+    qsort(rom_name, (size_t)rom_n, sizeof rom_name[0], name_cmp);
+}
+
+/* does /share/roms/<dir> hold at least one game this system can run? */
+__attribute__((unused)) static int sys_has_roms(int s)
+{
+    char path[128];
+    snprintf(path, sizeof path, SHARE_MNT "/roms/%s", SYSTEMS[s].dir);
+    DIR *d = opendir(path);
+    if (!d) return 0;
+    struct dirent *e;
+    int found = 0;
+    while (!found && (e = readdir(d)))
+        found = e->d_name[0] != '.' && e->d_type != DT_DIR && ext_ok(e->d_name, SYSTEMS[s].exts);
+    closedir(d);
+    return found;
+}
+
+/* rebuild the list of systems to show; keeps the cursor on the same system when it is still there */
+__attribute__((unused)) static void sys_refresh(void)
+{
+    int keep = vis_n ? vis_sys[sys_pos] : -1;
+    vis_n = 0;
+    sys_pos = 0;
+    for (int i = 0; i < NSYS; i++) {
+        if (!share_mounted || !sys_has_roms(i)) continue;
+        if (i == keep) sys_pos = vis_n;
+        vis_sys[vis_n++] = i;
+    }
+    if (vis_n) sys_sel = vis_sys[sys_pos];
+    sys_top = 0;
+}
+
+static int bat_pct = -1, bat_chg;                       /* -1 = no battery found */
+static int bat_w;                                       /* width of the drawn indicator, 0 if none */
+static long bat_t = -100000;
+
+static int read_sysfs(const char *dir, const char *name, char *out, size_t n)
+{
+    char path[256];
+    snprintf(path, sizeof path, "/sys/class/power_supply/%s/%s", dir, name);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    ssize_t r = read(fd, out, n - 1);
+    close(fd);
+    if (r <= 0) return -1;
+    out[r] = 0;
+    out[strcspn(out, "\r\n")] = 0;
+    return 0;
+}
+
+static void battery_poll(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    long t = ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+    if (t - bat_t < 5000) return;
+    bat_t = t;
+    bat_pct = -1;
+    bat_w = 0;
+    DIR *d = opendir("/sys/class/power_supply");
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        char v[32];
+        if (e->d_name[0] == '.') continue;
+        if (read_sysfs(e->d_name, "type", v, sizeof v) < 0 || strcasecmp(v, "Battery")) continue;
+        if (read_sysfs(e->d_name, "capacity", v, sizeof v) < 0) continue;
+        int pct = atoi(v);
+        bat_pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+        bat_chg = read_sysfs(e->d_name, "status", v, sizeof v) == 0 &&
+                  (!strcasecmp(v, "Charging") || !strcasecmp(v, "Full"));
+        break;
+    }
+    closedir(d);
+    if (bat_pct >= 0) {
+        int sc = LH / 240 > 1 ? LH / 240 : 1;
+        char c[8];
+        snprintf(c, sizeof c, "%d%%", bat_pct);
+        bat_w = ftext_w(FT_SMALL, c) + 3 * sc + 12 * sc + 2 * sc;
+    }
+}
+
+/* ---- list screens ----
+ * One look for every list: a title, rounded rows in a centred column, one highlight that glides to the
+ * selected row, a scrollbar when the list is longer than the screen, key hints at the bottom. Rows come
+ * from a callback so a row can carry a value (shown right-aligned), a switch, a chevron or a star. */
+enum { RK_PLAIN, RK_CHEV, RK_SWITCH, RK_STAR };
+struct row { char label[96]; char value[48]; int kind, on; };
+typedef void (*rowfn)(int, struct row *);
+struct lanim { float pos, top, knob[8]; int init; };
+static struct lanim lanim[16];                          /* per screen id: highlight row, first visible row, switch knobs */
+
+static void draw_list(int id, const char *title, int n, int sel, int *top, rowfn rf, const char *empty, const char *hint)
+{
+    struct lanim *la = &lanim[id & 15];
+    int ty = LH * 125 / 1000;
+    ftext_c(FT_TITLE, LW / 2, ty, title, C_TITLE, bg_at(ty));
+
+    int w = LW * 64 / 100, x0 = (LW - w) / 2, y0 = LH * 20 / 100;
+    int rh = LH * 85 / 1000, gap = LH * 12 / 1000, pitch = rh + gap, rad = rh / 4, pad = rh * 40 / 100;
+    int rows = (LH * 87 / 100 - y0 + gap) / pitch;
+    if (rows < 1) rows = 1;
+
+    if (n == 0) {
+        ftext_c(FT_BODY, LW / 2, LH / 2, empty, C_DIM, bg_at(LH / 2));
+    } else {
+        if (sel < *top) *top = sel;
+        if (sel >= *top + rows) *top = sel - rows + 1;
+        if (*top > n - rows) *top = n - rows;
+        if (*top < 0) *top = 0;
+        if (!la->init || ui_snap) {
+            la->pos = (float)sel; la->top = (float)*top; la->init = 1;
+            for (int j = 0; j < 8; j++) la->knob[j] = -1.0f;        /* switches start in their current state */
+        }
+        la->pos = follow(la->pos, (float)sel, 22.0f);
+        la->top = follow(la->top, (float)*top, 16.0f);
+
+        CL0 = y0 - 6;                                   /* rows scroll under the edges of this band */
+        CL1 = y0 + rows * pitch - gap + 6;
+        int first = (int)floorf(la->top), last = (int)ceilf(la->top) + rows;
+        if (last > n - 1) last = n - 1;
+        for (int i = first; i <= last; i++) {           /* cards */
+            int y = y0 + (int)((i - la->top) * pitch + 0.5f);
+            rrect(x0, y, w, rh, rad, C_CARD, bg_at(y + rh / 2));
+        }
+        int hy = y0 + (int)((la->pos - la->top) * pitch + 0.5f), ring = LH * 4 / 720 > 2 ? LH * 4 / 720 : 2;
+        rgb hbg = bg_at(hy + rh / 2);
+        rrect(x0 - ring, hy - ring, w + 2 * ring, rh + 2 * ring, rad + ring, C_RING, hbg);   /* same ring as the home buttons */
+        rrect(x0 - 1, hy - 1, w + 2, rh + 2, rad + 1, hbg, C_RING);
+        rrect(x0, hy, w, rh, rad, C_SEL, hbg);
+        for (int i = first; i <= last; i++) {           /* content, colours follow how much of the highlight is on the row */
+            int y = y0 + (int)((i - la->top) * pitch + 0.5f), cy = y + rh / 2;
+            float t = 1.0f - fabsf((float)i - la->pos);
+            if (t < 0) t = 0;
+            rgb fill = mixc(C_SEL, C_CARD, t), fg = mixc(C_SEL_FG, C_BTN_FG, t), dim = mixc(C_SEL_DIM, C_DIM, t);
+            struct row r;
+            memset(&r, 0, sizeof r);
+            rf(i, &r);
+            int xr = x0 + w - pad;
+            if (r.kind == RK_SWITCH) {
+                int sw = rh * 105 / 100, sh = rh * 52 / 100;
+                float *k = &la->knob[i & 7];
+                if (*k < 0) *k = (float)r.on;
+                *k = follow(*k, (float)r.on, 20.0f);
+                draw_switch(xr - sw, cy, sw, sh, *k, mixc(C_TRACK_HI, C_TRACK, t), fill);
+                xr -= sw + pad / 2;
+            } else if (r.kind == RK_CHEV) {
+                int cs = rh * 30 / 100;
+                chev(xr - cs / 2, cy, cs, 1, dim, fill);
+                xr -= cs + pad / 2;
+            } else if (r.kind == RK_STAR) {
+                int ss = rh * 46 / 100;
+                icon(I_STAR, xr - ss / 2, cy, ss, C_RING, fill);
+                xr -= ss + pad / 2;
+            }
+            int vw = 0;
+            if (r.value[0]) {
+                fit_text(r.value, sizeof r.value, FT_SMALL, w * 40 / 100);
+                vw = ftext_w(FT_SMALL, r.value);
+                ftext_r(FT_SMALL, xr, cy, r.value, dim, fill);
+            }
+            fit_text(r.label, sizeof r.label, FT_BODY, xr - vw - (vw ? pad : 0) - (x0 + pad));
+            ftext_l(FT_BODY, x0 + pad, cy, r.label, fg, fill);
+        }
+        CL0 = 0;
+        CL1 = 1 << 20;
+
+        if (n > rows) {                                 /* scrollbar */
+            int bw = LH * 6 / 720 > 3 ? LH * 6 / 720 : 3, bx = x0 + w + LW * 14 / 1000, bh = rows * pitch - gap;
+            int th = bh * rows / n;
+            if (th < bw * 4) th = bw * 4;
+            float f = n > rows ? la->top / (float)(n - rows) : 0;
+            rrect(bx, y0, bw, bh, bw / 2, C_CARD, bg_at(y0 + bh / 2));
+            rrect(bx, y0 + (int)((bh - th) * f + 0.5f), bw, th, bw / 2, C_BTN_FG, C_CARD);
+            char c[40];
+            snprintf(c, sizeof c, "%d / %d", sel + 1, n);
+            ftext_r(FT_SMALL, x0 + w, LH * 93 / 100, c, C_DIM, bg_at(LH * 93 / 100));
+        }
+    }
+    if (status_msg[0]) draw_toast(STATUS_CY, status_msg);          /* top centre, between the clock and the battery */
+    draw_hints(LW / 2, LH * 93 / 100, hint);
+}
+
+/* On-screen input/serial debug block. Off by default; build with -DNARC_DIAG to bring it back. */
+static void draw_diag(void)
+{
+#ifndef NARC_DIAG
+    return;
+#else
+    char line[200];
+    int y = LH - 7 * 2 - 12, nl = 0;
+    struct { int y; char t[200]; } out[6];
+
+    int n = snprintf(line, sizeof line, "%s  FB %.40s  PAD L:%.15s R:%.15s PWR %d %.24s", DEV_NAME,
+                     fb_note[0] ? fb_note : "?", pad_dev[0] + 5, pad_dev[1] + 5, npwr, cfg_note);
+    snprintf(out[nl++].t, 200, "%s", line);
+
+    n = snprintf(line, sizeof line, "SERIAL:");
+    for (int i = 0; i < nports; i++)
+        if (ports[i].fd >= 0 && n < 150)
+            n += snprintf(line + n, sizeof line - n, " %s:%c", ports[i].name,
+                          "MCLR"[ports[i].role]);
+    if (n == 7) n += snprintf(line + n, sizeof line - n, " NONE OPEN");
+    snprintf(out[nl++].t, 200, "%s", line);
+
+    int shown = 0;
+    for (int i = 0; i < nports && shown < 2; i++) {
+        if (!ports[i].rx) continue;
+        n = snprintf(line, sizeof line, "%s RX %lu  ", ports[i].name, ports[i].rx);
+        for (int k = 0; k < ports[i].nlast; k++)
+            n += snprintf(line + n, sizeof line - n, "%02X ", ports[i].last[k]);
+        snprintf(out[nl++].t, 200, "%s", line);
+        shown++;
+    }
+
+    n = snprintf(line, sizeof line, "STICK %s INV %c%c%c%c ", (const char *const[]){"BE16", "LE16", "HI8", "LO8", "OFF"}[stick_fmt],
+                 stick_inv & 1 ? 'X' : '-', stick_inv & 2 ? 'Y' : '-', stick_inv & 4 ? 'X' : '-', stick_inv & 8 ? 'Y' : '-');
+    for (int i = 0; i < nports; i++)
+        if (ports[i].fd >= 0 && (ports[i].role == R_PADL || ports[i].role == R_PADR))
+            n += snprintf(line + n, sizeof line - n, " %c %d,%d (C %d,%d H %d,%d)", "LR"[ports[i].role == R_PADR],
+                          ports[i].sx, ports[i].sy, ports[i].ax[0].c, ports[i].ax[1].c,
+                          ports[i].ax[0].half, ports[i].ax[1].half);
+    snprintf(out[nl++].t, 200, "%s", line);
+
+    n = 0;
+    int nev = 0;
+    for (int i = 0; i < MAX_EV; i++) if (ev_fd[i] > 0) nev++;
+    n += snprintf(line, sizeof line, "INPUT %d DEV", nev);
+    for (int i = 0; i < MAX_EV && n < 150; i++)
+        if (ev_fd[i] > 0) n += snprintf(line + n, sizeof line - n, "  E%d %.14s %lu", i, ev_name[i], ev_cnt[i]);
+    snprintf(out[nl++].t, 200, "%s", line);
+
+    for (int i = nl - 1; i >= 0; i--, y -= 20) text(16, y, 2, out[i].t, C_DIM);
+#endif
+}
+
+static void draw_splash(void)
+{
+    int ty = LH * 40 / 100;
+    ftext_c(FT_MARK, LW / 2, ty, "NarcOS", C_TITLE, bg_at(ty));
+    int bw = LW * 22 / 100, bh = LH * 8 / 720 > 4 ? LH * 8 / 720 : 4, by = ty + fcap(FT_MARK) / 2 + LH * 56 / 720;
+    rrect(LW / 2 - bw / 2, by, bw, bh, bh / 2, C_TRACK_BAR, bg_at(by));
+    int fw = (int)(bw * (splash_prog < 0 ? 0 : splash_prog > 1 ? 1 : splash_prog));
+    if (fw > bh) rrect(LW / 2 - bw / 2, by, fw, bh, bh / 2, C_RING, C_TRACK_BAR);
+    ftext_c(FT_SMALL, LW / 2, by + bh + LH * 40 / 720, "Starting...", C_DIM, bg_at(by + bh + LH * 40 / 720));
+}
+
+/* ---- Settings > General > Timezone ----
+ * The list is tzdata.h (generated by tools/gen_tz.py, committed): UTC + every zone of zone.tab. The zone is a POSIX TZ string (works in the static, tzdata-less launcher). The choice is kept in
+ * <SHARE>/config/narc.cfg ("tz=<string>"), so it survives reboots and re-flashing; it is read once
+ * the SHARE partition is mounted. Without a saved choice, narc.tz= on the kernel command line is the
+ * default, and without that it is UTC. */
+struct tzdef { const char *name, *posix; };
+#include "tzdata.h"                                 /* TZS[]: UTC + every IANA zone in zone.tab (tools/gen_tz.py) */
+#define NTZ ((int)(sizeof TZS / sizeof TZS[0]))
+static char tz_cur[64];                                /* POSIX string in effect ("" = UTC, nothing set) */
+static char tz_zone[64];                               /* zone name picked in Settings (many zones share one rule) */
+static int tz_sel, tz_top, set_sel, set_top, gen_sel, gen_top, ctl_sel, ctl_top, tz_loaded, tz_user;   /* tz_user: zone came from Settings */
+static int tz_tries __attribute__((unused));            /* mount/load attempts so far (first minute only) */
+static const char *cfg_dir = SHARE_MNT "/config";      /* test hook */
+
+static int tz_valid(const char *v)                     /* only characters a POSIX TZ string needs */
+{
+    size_t n = strlen(v);
+    return n > 0 && n < sizeof tz_cur && (isalpha((unsigned char)v[0]) || v[0] == '<') &&   /* not a file path (":x", "/x") */
+           strspn(v, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-:,./<>") == n;
+}
+
+static void tz_apply(const char *z)
+{
+    snprintf(tz_cur, sizeof tz_cur, "%s", z);
+    setenv("TZ", z, 1);
+    tzset();
+}
+
+static int tz_index(void)                              /* table entry in effect, -1 = custom string */
+{
+    if (!tz_cur[0]) return 0;
+    for (int i = 0; i < NTZ; i++)                      /* the zone that was picked, if its rule is still in effect */
+        if (tz_zone[0] && !strcmp(TZS[i].name, tz_zone) && !strcmp(TZS[i].posix, tz_cur)) return i;
+    for (int i = 0; i < NTZ; i++)
+        if (!strcmp(TZS[i].posix, tz_cur)) return i;
+    return -1;
+}
+
+/* narc.cfg holds every saved setting: tz=, zone= (only once a zone was picked), flipx=, flipy=, clock12=, brightness= */
+static int cfg_write(const char *z)                    /* z = zone to store, NULL = none; 0 = stored on SHARE, -1 = not */
+{
+    char tmp[160], dst[160], b[256];
+    if (!share_mounted) return -1;
+    mkdir(cfg_dir, 0777);
+    snprintf(dst, sizeof dst, "%s/narc.cfg", cfg_dir);
+    snprintf(tmp, sizeof tmp, "%s/narc.cfg.tmp", cfg_dir);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) return -1;
+    int n = z ? snprintf(b, sizeof b, "tz=%s\nzone=%s\n", z, tz_zone) : 0;
+    n += snprintf(b + n, sizeof b - (size_t)n, "flipx=%d\nflipy=%d\nclock12=%d\n", flip_x, flip_y, clock12);
+    if (bright) n += snprintf(b + n, sizeof b - (size_t)n, "brightness=%d\n", bright);
+    int ok = write(fd, b, (size_t)n) == n && fsync(fd) == 0;
+    close(fd);
+    if (!ok || rename(tmp, dst)) { unlink(tmp); return -1; }   /* write + rename: never a half-written file */
+    sync();                                                    /* Power off follows soon after */
+    return 0;
+}
+
+__attribute__((unused)) static int tz_save(const char *z) { return cfg_write(z); }
+
+__attribute__((unused)) static void tz_load(void)           /* SHARE is mounted: pick up the saved zone, if any */
+{
+    char path[160], line[96];
+    tz_loaded = 1;
+    tz_zone[0] = 0;
+    snprintf(path, sizeof path, "%s/narc.cfg", cfg_dir);
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strncmp(line, "tz=", 3) && tz_valid(line + 3)) { tz_apply(line + 3); tz_user = 1; }
+        else if (!strncmp(line, "flipx=", 6)) flip_x = line[6] == '1';
+        else if (!strncmp(line, "flipy=", 6)) flip_y = line[6] == '1';
+        else if (!strncmp(line, "clock12=", 8)) clock12 = line[8] == '1';
+        else if (!strncmp(line, "brightness=", 11)) {
+            int v = atoi(line + 11);
+            if (v >= BRIGHT_STEP && v <= 100) { bright = v; bl_apply(); }   /* restore the saved level at boot */
+        }
+        else if (!strncmp(line, "zone=", 5) && strlen(line + 5) < sizeof tz_zone) strcpy(tz_zone, line + 5);
+    }
+    fclose(f);
+}
+
+__attribute__((unused)) static void tz_choose(int i)        /* picker: use and store TZS[i] */
+{
+    tz_apply(TZS[i].posix);
+    snprintf(tz_zone, sizeof tz_zone, "%s", TZS[i].name);
+    tz_user = 1;
+    snprintf(status_msg, sizeof status_msg, tz_save(TZS[i].posix) == 0 ? "Timezone saved" :
+             "Not saved (no SHARE partition): this session only");
+}
+
+/* ---- favorites / history: storage and labels ---- */
+__attribute__((unused)) static int list_save(const char *file, const struct recent *a, int n)   /* 0 = stored, -1 = not */
+{
+    char tmp[160], dst[160];
+    if (!share_mounted) return -1;
+    mkdir(cfg_dir, 0777);
+    snprintf(dst, sizeof dst, "%s/%s", cfg_dir, file);
+    snprintf(tmp, sizeof tmp, "%s/%s.tmp", cfg_dir, file);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return -1;
+    for (int i = 0; i < n; i++) fprintf(f, "%s/%s\n", SYSTEMS[a[i].sys].dir, a[i].rom);
+    int ok = fflush(f) == 0 && fsync(fileno(f)) == 0;
+    ok = fclose(f) == 0 && ok;
+    if (!ok || rename(tmp, dst)) { unlink(tmp); return -1; }   /* write + rename: never a half-written file */
+    return 0;
+}
+
+__attribute__((unused)) static int list_load(const char *file, struct recent *a, int max)
+{
+    char path[160], line[160];
+    int n = 0;
+    snprintf(path, sizeof path, "%s/%s", cfg_dir, file);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    while (n < max && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *sl = strchr(line, '/');
+        if (!sl || !sl[1] || strlen(sl + 1) >= sizeof a[0].rom) continue;
+        *sl = 0;
+        int s = -1;
+        for (int i = 0; i < NSYS; i++) if (!strcmp(SYSTEMS[i].dir, line)) s = i;
+        if (s < 0) continue;                                   /* system no longer supported */
+        int dup = 0;
+        for (int i = 0; i < n; i++) if (a[i].sys == s && !strcmp(a[i].rom, sl + 1)) dup = 1;
+        if (dup) continue;
+        a[n].sys = s;
+        strcpy(a[n].rom, sl + 1);
+        n++;
+    }
+    fclose(f);
+    return n;
+}
+
+static int fav_cmp(const void *a, const void *b)
+{
+    const struct recent *x = a, *y = b;
+    return x->sys != y->sys ? x->sys - y->sys : strcasecmp(x->rom, y->rom);
+}
+
+__attribute__((unused)) static void lists_load(void)           /* once SHARE is mounted */
+{
+    if (lists_loaded || !share_mounted) return;
+    lists_loaded = 1;
+    fav_n = list_load("favorites.txt", fav, MAX_FAV);
+    hist_n = list_load("history.txt", hist, MAX_HIST);
+    qsort(fav, (size_t)fav_n, sizeof fav[0], fav_cmp);
+}
+
+static int entry_exists(const struct recent *e)
+{
+    char path[256];
+    snprintf(path, sizeof path, SHARE_MNT "/roms/%s/%s", SYSTEMS[e->sys].dir, e->rom);
+    return access(path, F_OK) == 0;
+}
+
+static int prune(struct recent *a, int *n)                     /* drop games whose file is gone */
+{
+    int w = 0;
+    for (int i = 0; i < *n; i++) if (entry_exists(&a[i])) a[w++] = a[i];
+    int removed = *n - w;
+    *n = w;
+    return removed;
+}
+
+__attribute__((unused)) static void lists_prune(void)
+{
+    if (prune(fav, &fav_n)) list_save("favorites.txt", fav, fav_n);
+    if (prune(hist, &hist_n)) list_save("history.txt", hist, hist_n);
+}
+
+__attribute__((unused)) static void fav_toggle(int s, const char *rom)
+{
+    if (!share_mounted) { snprintf(status_msg, sizeof status_msg, "SHARE partition not mounted"); return; }
+    lists_load();
+    int i = fav_find(s, rom);
+    if (i >= 0) {
+        memmove(&fav[i], &fav[i + 1], (size_t)(fav_n - i - 1) * sizeof fav[0]);
+        fav_n--;
+        snprintf(status_msg, sizeof status_msg, "Removed from favorites");
+    } else {
+        if (fav_n >= MAX_FAV) { snprintf(status_msg, sizeof status_msg, "Favorites full"); return; }
+        fav[fav_n].sys = s;
+        snprintf(fav[fav_n].rom, sizeof fav[fav_n].rom, "%s", rom);
+        fav_n++;
+        qsort(fav, (size_t)fav_n, sizeof fav[0], fav_cmp);
+        snprintf(status_msg, sizeof status_msg, "Added to favorites");
+    }
+    if (list_save("favorites.txt", fav, fav_n) < 0)
+        snprintf(status_msg, sizeof status_msg, "Could not save favorites");
+}
+
+__attribute__((unused)) static void hist_add(int s, const char *rom)   /* a game was started: it goes to the top */
+{
+    if (!share_mounted) return;
+    lists_load();
+    struct recent e;
+    e.sys = s;
+    snprintf(e.rom, sizeof e.rom, "%s", rom);                  /* copy first: rom may point into hist[] */
+    int i;
+    for (i = 0; i < hist_n; i++) if (hist[i].sys == s && !strcmp(hist[i].rom, e.rom)) break;
+    if (i == hist_n) { if (hist_n < MAX_HIST) hist_n++; i = hist_n - 1; }   /* new: the oldest entry falls off */
+    memmove(&hist[1], &hist[0], (size_t)i * sizeof hist[0]);
+    hist[0] = e;
+    hist_sel = hist_top = 0;
+    list_save("history.txt", hist, hist_n);
+}
+
+static void set_row(int i, struct row *r)
+{
+    snprintf(r->label, sizeof r->label, i == 0 ? "General" : "Controller");
+    r->kind = RK_CHEV;
+}
+static void ctl_row(int i, struct row *r)
+{
+    if (i == 2) { snprintf(r->label, sizeof r->label, "Recalibrate sticks"); return; }
+    snprintf(r->label, sizeof r->label, "Flip %s axis", i == 0 ? "X" : "Y");
+    r->kind = RK_SWITCH;
+    r->on = i == 0 ? flip_x : flip_y;
+}
+static void gen_row(int i, struct row *r)
+{
+    if (i == 2) {
+        char p[352];
+        snprintf(r->label, sizeof r->label, "Brightness");
+        if (!bl_find(p, sizeof p)) snprintf(r->value, sizeof r->value, "Not available");
+        else if (bright) snprintf(r->value, sizeof r->value, "%d%%", bright);
+        else snprintf(r->value, sizeof r->value, "Default");
+        r->kind = RK_PLAIN;
+        return;
+    }
+    if (i == 1) {
+        snprintf(r->label, sizeof r->label, "12-hour clock");
+        r->kind = RK_SWITCH;
+        r->on = clock12;
+        return;
+    }
+    int t = tz_index();
+    snprintf(r->label, sizeof r->label, "Timezone");
+    snprintf(r->value, sizeof r->value, "%s", t >= 0 ? TZS[t].name : "Custom");
+    r->kind = RK_CHEV;
+}
+static void tz_row(int i, struct row *r)
+{
+    snprintf(r->label, sizeof r->label, "%s", TZS[i].name);
+    if (i == tz_index()) snprintf(r->value, sizeof r->value, "Current");
+}
+static void rom_title(const char *rom, char *b, size_t n)      /* file name without extension */
+{
+    snprintf(b, n, "%s", rom);
+    char *dot = strrchr(b, '.');
+    if (dot) *dot = 0;
+}
+static void sys_row(int i, struct row *r)
+{
+    snprintf(r->label, sizeof r->label, "%s", SYSTEMS[vis_sys[i]].name);
+    r->kind = RK_CHEV;
+}
+static void rom_row(int i, struct row *r)
+{
+    rom_title(rom_name[i], r->label, sizeof r->label);
+    r->kind = fav_find(sys_sel, rom_name[i]) >= 0 ? RK_STAR : RK_PLAIN;
+}
+static void recent_row(const struct recent *e, struct row *r)  /* favorites / history: name, then the system on the right */
+{
+    rom_title(e->rom, r->label, sizeof r->label);
+    snprintf(r->value, sizeof r->value, "%s", SYSTEMS[e->sys].name);
+}
+static void fav_row(int i, struct row *r) { recent_row(&fav[i], r); }
+static void hist_row(int i, struct row *r)
+{
+    recent_row(&hist[i], r);
+    r->kind = fav_find(hist[i].sys, hist[i].rom) >= 0 ? RK_STAR : RK_PLAIN;
+}
+#define NSET 2
+#define NGEN 3
+#define NCTL 3
+
+/* how deep a screen is: moving to a deeper one slides in from the right, back to a shallower one from the left */
+static const int SC_DEPTH[] = {[SC_HOME] = 0, [SC_GAMES] = 1, [SC_SETTINGS] = 1, [SC_ROMS] = 2, [SC_SPLASH] = 0,
+                               [SC_GENERAL] = 2, [SC_TZ] = 3, [SC_FAV] = 1, [SC_HIST] = 1, [SC_CONTROLLER] = 2};
+
+__attribute__((unused)) static void ui_enter(int from, int to)                  /* a different screen is about to be drawn */
+{
+    tr_x = 1.0f;
+    tr_dir = SC_DEPTH[to] >= SC_DEPTH[from] ? 1 : -1;
+    for (int i = 0; i < 16; i++) lanim[i].init = 0;     /* lists start with the highlight already on the selection */
+    hp_init = 0;
+}
+
+static void draw_screen(int screen, int sel)
+{
+    if (screen == SC_SPLASH) {
+        draw_splash();
+        return;
+    }
+
+    if (screen == SC_SETTINGS) {
+        draw_list(screen, "Settings", NSET, set_sel, &set_top, set_row, "Nothing here yet", "A=Open,B=Back");
+        draw_diag();
+        return;
+    }
+    if (screen == SC_GENERAL) {
+        draw_list(screen, "General", NGEN, gen_sel, &gen_top, gen_row, "Nothing here yet", "A=Change,L/R=Adjust,B=Back");
+        draw_diag();
+        return;
+    }
+    if (screen == SC_CONTROLLER) {
+        draw_list(screen, "Controller", NCTL, ctl_sel, &ctl_top, ctl_row, "Nothing here yet", "A=Select,B=Back");
+        draw_diag();
+        return;
+    }
+    if (screen == SC_TZ) {
+        draw_list(screen, "Timezone", NTZ, tz_sel, &tz_top, tz_row, "No zones", "A=Set,B=Back");
+        draw_diag();
+        return;
+    }
+    if (screen == SC_GAMES) {
+        draw_list(screen, "Systems", vis_n, sys_pos, &sys_top, sys_row,
+                  share_mounted ? "No games found" : "SHARE partition not mounted", "A=Open,B=Back");
+        draw_diag();
+        return;
+    }
+    if (screen == SC_FAV) {
+        draw_list(screen, "Favorites", fav_n, fav_sel, &fav_top, fav_row,
+                  share_mounted ? "No favorites yet" : "SHARE partition not mounted", "A=Play,X=Remove,B=Back");
+        return;
+    }
+    if (screen == SC_HIST) {
+        draw_list(screen, "History", hist_n, hist_sel, &hist_top, hist_row,
+                  share_mounted ? "No games played yet" : "SHARE partition not mounted", "A=Play,X=Favorite,B=Back");
+        return;
+    }
+    if (screen == SC_ROMS) {
+        char em[64];
+        snprintf(em, sizeof em, share_mounted ? "No ROMs in roms/%s" : "SHARE partition not mounted", SYSTEMS[sys_sel].dir);
+        draw_list(screen, SYSTEMS[sys_sel].name, rom_n, rom_sel, &rom_top, rom_row, em, "A=Play,X=Favorite,B=Back");
+        draw_diag();
+        return;
+    }
+
+    /* home: wordmark and a grid of two rows of HB_PER_ROW buttons, each row centred */
+    int ty = LH * 125 / 1000;
+    ftext_c(FT_MARK, LW / 2, ty, "NarcOS", C_TITLE, bg_at(ty));
+
+    int hint_y = LH * 93 / 100;
+    int top = LH * 235 / 1000, bot = LH * 875 / 1000;
+    int size = (bot - top) * 100 / (2 * 100 + 14);                      /* 2 rows + one gap of 14 % */
+    int wmax = LW * 84 / 100 * 100 / (HB_PER_ROW * 100 + (HB_PER_ROW - 1) * 14);
+    if (size > wmax) size = wmax;
+    if (size < 1) size = 1;
+    int gap = size * 14 / 100;
+    int y0 = top + (bot - top - (2 * size + gap)) / 2;
+    int rad = size * 18 / 100, pop = size / 30 + 3;
+
+    if (!hp_init || ui_snap) { for (int i = 0; i < NBTN; i++) hp[i] = i == sel; hp_init = 1; }
+    for (int i = 0; i < NBTN; i++) hp[i] = follow(hp[i], i == sel ? 1.0f : 0.0f, 20.0f);
+
+    for (int i = 0; i < NBTN; i++) {
+        int row = i / HB_PER_ROW, col = i % HB_PER_ROW;
+        int n_in_row = row == 0 ? HB_PER_ROW : NBTN - HB_PER_ROW;       /* the second row is centred on its own */
+        int x0 = (LW - (n_in_row * size + (n_in_row - 1) * gap)) / 2;
+        int x = x0 + col * (size + gap), y = y0 + row * (size + gap);
+        float h = hp[i];
+        rgb fill = mixc(C_SEL, C_BTN, h), fg = mixc(C_SEL_FG, C_BTN_FG, h);
+        int pp = (int)(pop * h + 0.5f);
+        rgb bgc = bg_at(y + size / 2);
+        if (h > 0.02f) {                                                /* ring grows and fades in with the button */
+            rgb ringc = mixc(C_RING, bgc, h);
+            rrect(x - pp - 4, y - pp - 4, size + 2 * (pp + 4), size + 2 * (pp + 4), rad + pp + 4, ringc, bgc);
+            rrect(x - pp - 1, y - pp - 1, size + 2 * (pp + 1), size + 2 * (pp + 1), rad + pp + 1, bgc, ringc);
+        }
+        rrect(x - pp, y - pp, size + 2 * pp, size + 2 * pp, rad + pp, fill, bgc);
+        icon(BTN_ICON[i], x + size / 2, y + size * 39 / 100, size * 46 / 100, fg, fill);
+        ftext_c(FT_LABEL, x + size / 2, y + size * 78 / 100, BTN_LABEL[i], fg, fill);
+    }
+
+    draw_hints(LW / 2, hint_y, "<>=Move,A=Select");
+    draw_diag();
+}
+
+/* ---- clock (top left of every screen but the splash) ----
+ * 24 h local time. The handhelds have no battery-backed clock we can rely on, so a time before
+ * CLOCK_VALID_T means "never set" and is shown as --:-- instead of a wrong time. The zone is UTC
+ * unless narc.tz=<POSIX TZ string> is given on the kernel command line (see config_load). */
+#define CLOCK_VALID_T 1767225600L                      /* 2026-01-01 00:00:00 UTC */
+
+static void clock_fmt(time_t t, char *b, size_t n)
+{
+    struct tm tm;
+    if (t < CLOCK_VALID_T || !localtime_r(&t, &tm)) snprintf(b, n, "--:--");
+    else if (clock12) snprintf(b, n, "%d:%02d %s", tm.tm_hour % 12 ? tm.tm_hour % 12 : 12, tm.tm_min, tm.tm_hour < 12 ? "AM" : "PM");
+    else snprintf(b, n, "%02d:%02d", tm.tm_hour, tm.tm_min);
+}
+
+/* status bar: the clock at the top left, the battery at the top right */
+
+static void draw_clock(void)
+{
+    char c[12];
+    clock_fmt(time(NULL), c, sizeof c);
+    ftext_l(FT_SMALL, STATUS_X, STATUS_CY, c, C_DIM, bg_at(STATUS_CY));
+}
+
+/* ---- battery ----
+ * Read from /sys/class/power_supply: the first supply of type Battery that reports a capacity.
+ * Nothing is drawn when there is none (e.g. a board without a fuel gauge). The icon turns red
+ * at 15 % or less unless the battery is charging, and shows a bolt while charging. */
+static void draw_battery(void)
+{
+    if (bat_pct < 0) return;
+    int sc = LH / 240 > 1 ? LH / 240 : 1;
+    int bw = 12 * sc, bh = 7 * sc, nub = sc * 2;        /* body size, terminal nub width */
+    char c[8];
+    snprintf(c, sizeof c, "%d%%", bat_pct);
+    int tw = ftext_w(FT_SMALL, c), gap = 3 * sc;
+    int xr = LW - STATUS_X;                             /* right edge of the whole indicator */
+    int ix = xr - nub - bw;                             /* left edge of the icon body */
+    rgb bg = bg_at(STATUS_CY);
+
+    rgb col = (bat_pct <= 15 && !bat_chg) ? RGB(235, 80, 80) : bat_chg ? RGB(90, 210, 120) : C_DIM;
+    ftext_l(FT_SMALL, ix - gap - tw, STATUS_CY, c, col, bg);
+
+    int by = STATUS_CY - bh / 2;                        /* icon centred on the text */
+    fill_rect(ix, by, bw, bh, col);                     /* outline = filled body with the inside cut out */
+    fill_rect(ix + sc, by + sc, bw - 2 * sc, bh - 2 * sc, bg);
+    fill_rect(ix + bw, by + 2 * sc, nub, bh - 4 * sc, col);
+    int iw = bw - 4 * sc;                               /* fill area inside a 1 sc gap */
+    int fw = iw * bat_pct / 100;
+    if (bat_pct > 0 && fw < sc) fw = sc;
+    fill_rect(ix + 2 * sc, by + 2 * sc, fw, bh - 4 * sc, col);
+    if (bat_chg) {                                      /* small bolt cut out of the body */
+        int cx = ix + bw / 2;
+        fill_rect(cx, by + sc, sc, 2 * sc, bg);
+        fill_rect(cx - sc, by + 3 * sc, 2 * sc, sc, bg);
+        fill_rect(cx - sc, by + 4 * sc, sc, 2 * sc, bg);
+    }
+}
+
+static void draw_ui(int screen, int sel)
+{
+    battery_poll();
+    GX = 0; CL0 = 0; CL1 = 1 << 20;
+    draw_bg();
+    if (screen != SC_SPLASH) {
+        tr_x = follow(tr_x, 0.0f, 15.0f);
+        GX = (int)(tr_dir * tr_x * LW / 12.0f);         /* the screen slides in; the status bar stays put */
+    }
+    draw_screen(screen, sel);
+    GX = 0;
+    if (screen != SC_SPLASH) { draw_clock(); draw_battery(); }
+}
+
+__attribute__((unused)) static void draw_msg(const char *s)
+{
+    GX = 0; CL0 = 0; CL1 = 1 << 20;
+    draw_bg();
+    ftext_c(FT_TITLE, LW / 2, LH / 2, s, C_TITLE, bg_at(LH / 2));
+}
+
+/* ---- quit effect ----
+ * Played when a game is quit (SELECT+START, MENU+START, or QUIT GAME in the in-game menu): the last game
+ * frame breaks up into TV static (tearing, colour fringing, rolling bands), then the static picture is
+ * switched off like an old CRT: it squashes into a bright line, the line shrinks to a dot, the dot fades.
+ * Everything is driven by the clock, so a slow panel just drops frames instead of playing it longer. */
+#define QFX_STATIC_MS 900                    /* picture -> static */
+#define QFX_LINE_MS   260                    /* static squashes to a horizontal line */
+#define QFX_DOT_MS    200                    /* line shrinks to a dot */
+#define QFX_FADE_MS   260                    /* dot glows out */
+#define QFX_TOTAL_MS  (QFX_STATIC_MS + QFX_LINE_MS + QFX_DOT_MS + QFX_FADE_MS)
+#define QFX_NOISE_N   8192
+
+static uint32_t *qfx_src;                    /* the last game frame, logical orientation, 0xRRGGBB */
+static uint32_t *qfx_row;                    /* one logical row being built */
+static uint8_t qfx_noise[QFX_NOISE_N];
+static uint32_t qfx_seed = 2463534242u;
+
+static uint32_t qfx_rand(void)
+{
+    qfx_seed ^= qfx_seed << 13; qfx_seed ^= qfx_seed >> 17; qfx_seed ^= qfx_seed << 5;
+    return qfx_seed;
+}
+
+static void qfx_free(void) { free(qfx_src); free(qfx_row); qfx_src = qfx_row = NULL; }
+
+/* snap = a copy of the panel memory (same geometry as CV). Returns 0 if out of memory. */
+static int qfx_load(const unsigned char *snap)
+{
+    int bp = CV->bpp / 8;
+    qfx_free();
+    qfx_src = malloc((size_t)LW * LH * sizeof *qfx_src);
+    qfx_row = malloc((size_t)LW * sizeof *qfx_row);
+    if (!qfx_src || !qfx_row) { qfx_free(); return 0; }
+    uint32_t mr = (1u << CV->rl) - 1, mg = (1u << CV->gl) - 1, mb = (1u << CV->bl) - 1;
+    for (int ty = 0; ty < LH; ty += 32)                      /* 32x32 tiles: rotated reads stay in the cache */
+        for (int tx = 0; tx < LW; tx += 32) {
+            int ye = ty + 32 < LH ? ty + 32 : LH, xe = tx + 32 < LW ? tx + 32 : LW;
+            for (int y = ty; y < ye; y++)
+                for (int x = tx; x < xe; x++) {
+                    int px, py;
+                    switch (ROT) {           /* same mapping as lput() */
+                    case 90:  px = CV->w - 1 - y; py = x; break;
+                    case 180: px = CV->w - 1 - x; py = CV->h - 1 - y; break;
+                    case 270: px = y; py = CV->h - 1 - x; break;
+                    default:  px = x; py = y;
+                    }
+                    const unsigned char *q = snap + (size_t)py * CV->stride + (size_t)px * bp;
+                    uint32_t v;
+                    if (bp == 4) { uint32_t t; memcpy(&t, q, 4); v = t; }
+                    else         { uint16_t t; memcpy(&t, q, 2); v = t; }
+                    uint32_t r = (v >> CV->ro) & mr, g = (v >> CV->go) & mg, b = (v >> CV->bo) & mb;
+                    r <<= 8 - CV->rl; r |= r >> CV->rl;      /* widen to 8 bits */
+                    g <<= 8 - CV->gl; g |= g >> CV->gl;
+                    b <<= 8 - CV->bl; b |= b >> CV->bl;
+                    qfx_src[(size_t)y * LW + x] = (r << 16) | (g << 8) | b;
+                }
+        }
+    return 1;
+}
+
+/* write n logical pixels (0xRRGGBB) of row y, starting at column x0, into the frame */
+static void qfx_put_row(int y, int x0, int n, const uint32_t *px)
+{
+    if (y < 0 || y >= LH) return;
+    if (x0 < 0) { px -= x0; n += x0; x0 = 0; }
+    if (x0 + n > LW) n = LW - x0;
+    if (n <= 0) return;
+    int bp = CV->bpp / 8;
+    long st;
+    unsigned char *q;
+    switch (ROT) {
+    case 90:  q = CV->p + (size_t)x0 * CV->stride + (size_t)(CV->w - 1 - y) * bp; st = CV->stride; break;
+    case 180: q = CV->p + (size_t)(CV->h - 1 - y) * CV->stride + (size_t)(CV->w - 1 - x0) * bp; st = -bp; break;
+    case 270: q = CV->p + (size_t)(CV->h - 1 - x0) * CV->stride + (size_t)y * bp; st = -(long)CV->stride; break;
+    default:  q = CV->p + (size_t)y * CV->stride + (size_t)x0 * bp; st = bp;
+    }
+    for (int i = 0; i < n; i++, q += st) {
+        uint32_t c = pack((px[i] >> 16) & 255, (px[i] >> 8) & 255, px[i] & 255);
+        if (bp == 4) *(uint32_t *)q = c; else *(uint16_t *)q = (uint16_t)c;
+    }
+}
+
+static int qfx_clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+/* brightness of the static on row y: soft rolling bands, like the horizontal streaks of a dead channel */
+static float qfx_band(float y, float t)
+{
+    y *= 720.0f / (float)LH;
+    float v = 0.55f + 0.26f * sinf(y * 0.019f + t * 9.0f) + 0.16f * sinf(y * 0.061f - t * 17.0f + 1.3f)
+            + 0.08f * sinf(y * 0.23f + t * 31.0f);
+    return v < 0.15f ? 0.15f : v > 1.0f ? 1.0f : v;
+}
+
+static void qfx_new_noise(void)
+{
+    for (int i = 0; i < QFX_NOISE_N; i += 2) {
+        uint32_t r = qfx_rand();
+        qfx_noise[i] = (uint8_t)(((r & 255) + ((r >> 8) & 255)) >> 1);       /* bell-shaped: mostly grey, some white/black */
+        qfx_noise[i + 1] = (uint8_t)(((r >> 16 & 255) + (r >> 24)) >> 1);
+    }
+}
+
+/* one row of pure static; level 0..1 scales the brightness, white 0..1 bleaches it towards white.
+ * The grey -> colour mapping is a 256-entry table per row, so the pixel loop is just lookups. */
+static void qfx_noise_row(uint32_t *out, int n, float level, float white, int y)
+{
+    uint32_t lut[256];
+    int grain = LW / 640 > 1 ? LW / 640 : 1;
+    float lv = level * (y & 1 ? 1.0f : 0.82f) * 1.35f;                       /* faint scanlines */
+    for (int i = 0; i < 256; i++) {
+        float v = (float)i * lv;
+        if (white > 0) v += (255.0f - v) * white;
+        int g = qfx_clamp((int)v, 0, 255);
+        int r = (int)(g * 0.90f), b = (int)(g * 0.98f);                       /* cool, slightly teal */
+        lut[i] = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+    }
+    uint32_t start = qfx_rand() & (QFX_NOISE_N - 1);
+    if (grain == 1) {
+        for (int x = 0; x < n; x++) out[x] = lut[qfx_noise[(start + (uint32_t)x) & (QFX_NOISE_N - 1)]];
+    } else {
+        for (int x = 0; x < n; x += grain) {
+            uint32_t c = lut[qfx_noise[(start + (uint32_t)(x / grain)) & (QFX_NOISE_N - 1)]];
+            for (int j = 0; j < grain && x + j < n; j++) out[x + j] = c;
+        }
+    }
+}
+
+static void qfx_dot(int cx, int cy, int w, int h, float f)    /* bright line/dot with a soft glow, intensity f */
+{
+    rgb k = RGB(0, 0, 0);
+    rgb g1 = mixc(RGB(190, 215, 220), k, 0.16f * f), g2 = mixc(RGB(215, 235, 240), k, 0.42f * f);
+    rgb core = mixc(RGB(255, 255, 255), k, f);
+    int a = h * 3, b = h * 3 / 2 + 1;
+    rrect(cx - w / 2 - a, cy - h / 2 - a, w + 2 * a, h + 2 * a, (h + 2 * a) / 2, g1, k);
+    rrect(cx - w / 2 - b, cy - h / 2 - b, w + 2 * b, h + 2 * b, (h + 2 * b) / 2, g2, g1);
+    rrect(cx - w / 2, cy - h / 2, w, h, h / 2, core, g2);
+}
+
+/* one pixel of the picture-under-static: fringed + scanline-darkened source mixed with the noise pixel n */
+static inline uint32_t qfx_mix(const uint32_t *s, int sx, int cs, int dark, int a256, uint32_t n, int clampit)
+{
+    int xr = sx + cs, xb = sx - cs;
+    if (clampit) { sx = qfx_clamp(sx, 0, LW - 1); xr = qfx_clamp(xr, 0, LW - 1); xb = qfx_clamp(xb, 0, LW - 1); }
+    int sr = (s[xr] >> 16) & 255, sg = (s[sx] >> 8) & 255, sb = s[xb] & 255;
+    if (dark) { sr = sr * (256 - dark) >> 8; sg = sg * (256 - dark) >> 8; sb = sb * (256 - dark) >> 8; }
+    int r = (sr * (256 - a256) + (int)((n >> 16) & 255) * a256) >> 8;
+    int g = (sg * (256 - a256) + (int)((n >> 8) & 255) * a256) >> 8;
+    int b = (sb * (256 - a256) + (int)(n & 255) * a256) >> 8;
+    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+}
+
+/* draw the effect at `ms` since it started into the current frame (CV) */
+static void qfx_render(long ms)
+{
+    const rgb black = RGB(0, 0, 0);
+    float t = (float)ms / 1000.0f;
+    int cx = LW / 2, cy = LH / 2, th = LH / 180 > 2 ? LH / 180 : 2;      /* th = thickness of the line */
+    if (ms < 0) ms = 0;
+    qfx_new_noise();
+
+    if (ms < QFX_STATIC_MS) {
+        float k = (float)ms / QFX_STATIC_MS, ke = powf(k, 1.5f);          /* gentle at first, then it takes over */
+        float yb = fmodf(t * 1.9f, 1.4f) * LH - 0.2f * LH;                 /* a rolling, tearing band */
+        float bh = LH * (0.05f + 0.10f * ke);
+        int cs = (int)(ke * (float)LW / 140.0f);                            /* colour fringing */
+        for (int y = 0; y < LH; y++) {
+            float bm = qfx_band((float)y, t);
+            uint32_t r = qfx_rand();
+            int off = 0;
+            if ((r & 255) < (uint32_t)(ke * 110.0f))                        /* single torn rows */
+                off = (int)(((int)((r >> 8) & 0xFFFF) - 32768) / 32768.0f * ke * (float)LW * 0.06f);
+            if (fabsf((float)y - yb) < bh)                                  /* the band drags the picture sideways */
+                off += (int)(sinf((float)y * 0.15f + t * 40.0f) * ke * (float)LW * 0.05f);
+            float a = ke * 1.25f - 0.10f + (bm - 0.5f) * 0.35f * ke;
+            if (a > 1) a = 1;
+            if (a < 0) a = 0;
+            int a256 = (int)(a * 256.0f);
+            qfx_noise_row(qfx_row, LW, 0.35f + 0.65f * bm, 0.0f, y);
+            if (a256 < 256) {
+                const uint32_t *s = qfx_src + (size_t)y * LW;
+                int dark = (y & 1) ? 0 : (int)(ke * 70.0f);                 /* scanlines creep in */
+                int lo = cs - off, hi = LW - 1 - cs - off;                  /* columns whose three samples are all in range */
+                if (lo < 0) lo = 0;
+                if (hi > LW - 1) hi = LW - 1;
+                for (int x = 0; x < LW; x++) {
+                    int safe = x >= lo && x <= hi;
+                    qfx_row[x] = qfx_mix(s, x + off, cs, dark, a256, qfx_row[x], !safe);
+                    if (safe) {                                             /* no clamping needed from here to hi */
+                        for (x++; x <= hi; x++)
+                            qfx_row[x] = qfx_mix(s, x + off, cs, dark, a256, qfx_row[x], 0);
+                        x--;
+                    }
+                }
+            }
+            qfx_put_row(y, 0, LW, qfx_row);
+        }
+        return;
+    }
+
+    fill_rect(0, 0, LW, LH, black);
+    ms -= QFX_STATIC_MS;
+    if (ms < QFX_LINE_MS) {                                                 /* the picture collapses vertically */
+        float u = (float)ms / QFX_LINE_MS, s = 1.0f - u * u;
+        if (s < 0.02f) s = 0.02f;
+        int hh = (int)((float)LH * s);
+        if (hh < th) hh = th;
+        float white = u * u * 0.85f;
+        for (int y = cy - hh / 2; y < cy + hh / 2; y++) {
+            float ys = (float)cy + ((float)(y - cy)) / s;                   /* the row of the full-height static it shows */
+            qfx_noise_row(qfx_row, LW, 0.35f + 0.65f * qfx_band(ys, t), white, y);
+            qfx_put_row(y, 0, LW, qfx_row);
+        }
+        return;
+    }
+    ms -= QFX_LINE_MS;
+    if (ms < QFX_DOT_MS) {                                                  /* the line shrinks towards the middle */
+        float u = (float)ms / QFX_DOT_MS, d = 1.0f - u * u;
+        int dotw = th * 3;
+        qfx_dot(cx, cy, dotw + (int)((float)(LW - dotw) * d * d), th, 1.0f);
+        return;
+    }
+    ms -= QFX_DOT_MS;
+    if (ms < QFX_FADE_MS) {                                                 /* the dot dies out */
+        float u = (float)ms / QFX_FADE_MS, f = (1.0f - u) * (1.0f - u);
+        int sz = th * 3 - (int)((float)th * u);
+        if (sz < 2) sz = 2;
+        qfx_dot(cx, cy, sz, sz, f);
+    }
+}
+
+#ifdef NARC_SELFTEST
+/* host test:  ./narc_self [rot] [screen] [sel] > out.ppm     (screenshot)
+ *             NARC_BENCH=1 ./narc_self [rot]                 (draw time per frame)
+ *             ./narc_self input                              (parser checks) */
+static int check(int ok, const char *what)
+{
+    printf("%s: %s\n", ok ? "ok  " : "FAIL", what);
+    return !ok;
+}
+
+static void feed_frame(struct port *p, unsigned char btn)
+{
+    unsigned char f[PAD_LEN] = {PAD_START, 0x00, btn, 0x00, 0x00, 0x00, 0x00, PAD_END};
+    for (int i = 0; i < PAD_LEN; i++) pad_feed(p, f[i]);
+}
+
+static int run_input_tests(void)
+{
+    int bad = 0;
+    const char *s = "d\x1b[C\x1b[Ds \rb";
+    for (; *s; s++) console_feed((unsigned char)*s);
+    int want[] = {K_RIGHT, K_RIGHT, K_LEFT, K_DOWN, K_A, K_A, K_B};
+    for (int i = 0; i < 7; i++) bad += check(kpop() == want[i], "console key sequence");
+    bad += check(kpop() == K_NONE, "console queue drained");
+
+    struct port L = {.role = R_PADL}, R = {.role = R_PADR};
+    unsigned char junk[] = {0x00, 0xFF, 0x13, 0x77};           /* noise (incl. a stray start byte) before a frame */
+    for (size_t i = 0; i < sizeof junk; i++) pad_feed(&L, junk[i]);
+    feed_frame(&L, 0x00);
+    bad += check(kpop() == K_NONE, "left idle frame gives nothing");
+    for (int n = 0; n < 3; n++) feed_frame(&L, 1 << 4);        /* held button = one press */
+    bad += check(kpop() == K_RIGHT, "left pad RIGHT detected after noise");
+    bad += check(kpop() == K_NONE, "held button does not repeat");
+    feed_frame(&L, 0x00);
+    feed_frame(&L, 1 << 3);
+    bad += check(kpop() == K_LEFT, "left pad LEFT detected");
+    feed_frame(&L, 0x00);
+    feed_frame(&L, (1 << 2) | (1 << 0));                       /* UP together with L1: only UP maps */
+    bad += check(kpop() == K_UP, "left pad UP detected");
+    bad += check(kpop() == K_NONE, "L1 maps to nothing");
+    feed_frame(&L, 1 << 5);
+    bad += check(kpop() == K_DOWN, "left pad DOWN detected");
+
+    feed_frame(&R, 1 << 4);
+    bad += check(kpop() == K_A, "right pad A detected");
+    feed_frame(&R, 0x00);
+    feed_frame(&R, 1 << 5);
+    bad += check(kpop() == K_B, "right pad B detected");
+    feed_frame(&R, 0x00);
+    feed_frame(&R, 1 << 7);
+    bad += check(kpop() == K_A, "right pad START acts as A");
+    feed_frame(&R, 1 << 2);                                    /* X = favorite */
+    bad += check(kpop() == K_FAV, "right pad X toggles favorite");
+    feed_frame(&R, 1 << 3);                                    /* Y is unmapped */
+    bad += check(kpop() == K_NONE, "right pad Y maps to nothing");
+
+    unsigned char bad_end[PAD_LEN] = {PAD_START, 0, 1 << 4, 0, 0, 0, 0, 0x00};   /* wrong end byte: not a frame */
+    R.prev = 0;
+    for (int i = 0; i < PAD_LEN; i++) pad_feed(&R, bad_end[i]);
+    bad += check(kpop() == K_NONE, "frame with bad end byte ignored");
+    return bad;
+}
+
+/* favorites / history logic against a scratch directory (tests/run.sh passes one) */
+static int run_list_tests(const char *dir)
+{
+    int bad = 0;
+    cfg_dir = dir;
+    share_mounted = 1;
+    lists_loaded = 1;                                          /* nothing to load yet */
+    fav_toggle(0, "B.nes");
+    fav_toggle(0, "A.nes");
+    fav_toggle(1, "C.a26");
+    bad += check(fav_n == 3 && !strcmp(fav[0].rom, "A.nes") && !strcmp(fav[1].rom, "B.nes") && fav[2].sys == 1,
+                 "favorites: added and kept sorted");
+    fav_toggle(0, "A.nes");
+    bad += check(fav_n == 2 && fav_find(0, "A.nes") < 0 && fav_find(0, "B.nes") == 0, "favorites: toggled off");
+    fav_toggle(fav[0].sys, fav[0].rom);                        /* argument points into fav[] itself */
+    bad += check(fav_n == 1 && fav[0].sys == 1, "favorites: removing via a pointer into the list");
+    fav_toggle(0, "B.nes");
+
+    for (int i = 0; i < 35; i++) {
+        char n[32];
+        snprintf(n, sizeof n, "G%d.nes", i);
+        hist_add(0, n);
+    }
+    hist_add(0, "G5.nes");
+    int c = 0;
+    for (int i = 0; i < hist_n; i++) if (!strcmp(hist[i].rom, "G5.nes")) c++;
+    bad += check(hist_n == MAX_HIST, "history: capped at MAX_HIST");
+    bad += check(!strcmp(hist[0].rom, "G5.nes") && !strcmp(hist[1].rom, "G34.nes"), "history: newest first");
+    bad += check(c == 1, "history: a replayed game appears once");
+    hist_add(hist[3].sys, hist[3].rom);                        /* argument points into hist[] itself */
+    bad += check(hist_n == MAX_HIST && hist[0].rom[0] == 'G', "history: re-adding an entry via a pointer into the list");
+
+    char want[96];
+    snprintf(want, sizeof want, "%s", hist[0].rom);
+    fav_n = hist_n = 0;
+    lists_loaded = 0;
+    lists_load();
+    bad += check(fav_n == 2 && fav_find(0, "B.nes") >= 0 && fav_find(1, "C.a26") >= 0, "favorites survive a reload");
+    bad += check(hist_n == MAX_HIST && !strcmp(hist[0].rom, want), "history survives a reload");
+
+    share_mounted = 0;
+    int before = fav_n;
+    fav_toggle(0, "Z.nes");
+    bad += check(fav_n == before, "favorites: nothing changes without the SHARE partition");
+    return bad;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1 && !strcmp(argv[1], "input")) return run_input_tests() ? 1 : 0;
+    if (argc > 2 && !strcmp(argv[1], "lists")) return run_list_tests(argv[2]) ? 1 : 0;
+    int fxms = argc > 3 && argc > 2 && !strcmp(argv[2], "fx") ? atoi(argv[3]) : -1;   /* ./narc_self <rot> fx <ms> */
+    int rot = argc > 1 ? atoi(argv[1]) : 0;
+    int screen = argc > 2 ? (fxms >= 0 ? SC_HOME : atoi(argv[2])) : SC_HOME, sel = argc > 3 && fxms < 0 ? atoi(argv[3]) : 0;
+    struct fbi f = {0, 1280, 720, 32, 1280 * 4, 16, 8, 8, 8, 0, 8};
+    if (rot == 90 || rot == 270) { f.w = 720; f.h = 1280; f.stride = 720 * 4; }
+    f.p = calloc(f.h, f.stride);
+    strcpy(ports[0].name, "ttyS0"); ports[0].fd = 3; ports[0].role = R_CON;
+    strcpy(ports[1].name, "ttyS4"); ports[1].fd = 4; ports[1].role = R_PADL;
+    ports[1].rx = 37; ports[1].nlast = 8; memcpy(ports[1].last, "\xFF\x00\x10\x00\x00\x00\x00\xFE", 8);
+    strcpy(ports[2].name, "ttyS2"); ports[2].fd = 5; ports[2].role = R_MON;
+    nports = 3;
+    {
+        static const char *const demo[] = {"Super Mario Bros (World).nes", "Contra (USA).nes", "Duck Tales.nes",
+            "Mega Man 2.nes", "Metroid (USA).nes", "Zelda II - The Adventure of Link.nes", "Kirby's Adventure.nes",
+            "Castlevania.nes", "Tetris.nes", "Punch-Out!!.nes", "Ninja Gaiden.nes", "Battletoads.nes"};
+        for (int i = 0; i < 12; i++) strcpy(rom_name[i], demo[i]);
+        rom_n = 12; rom_sel = sel; tz_sel = sel; share_mounted = 1;
+        fav_n = 3;
+        fav[0] = (struct recent){0, "Contra (USA).nes"};
+        fav[1] = (struct recent){0, "Tetris.nes"};
+        fav[2] = (struct recent){1, "Adventure.a26"};
+        hist_n = 5;
+        hist[0] = (struct recent){0, "Tetris.nes"};
+        hist[1] = (struct recent){1, "Adventure.a26"};
+        hist[2] = (struct recent){0, "Super Mario Bros (World).nes"};
+        hist[3] = (struct recent){3, "Ninja Golf.a78"};
+        hist[4] = (struct recent){0, "Contra (USA).nes"};
+        fav_sel = hist_sel = sel;
+        sys_sel = 0;
+        for (int i = 0; i < NSYS; i++) vis_sys[i] = i;
+        vis_n = NSYS;
+    }
+    ev_fd[0] = 6; strcpy(ev_name[0], "axp2202-pek"); ev_cnt[0] = 2;
+    ev_fd[1] = 7; strcpy(ev_name[1], "Pad Controller"); ev_cnt[1] = 18;
+    begin_frame(&f, rot);
+    ui_snap = 1;                                          /* screenshots show the settled state, not an animation frame */
+    splash_prog = 0.62f;
+    if (getenv("NARC_DEMO")) {                            /* sample content for the list screens */
+        static const char *const demo[] = {"Super Mario Bros.nes", "Legend of Zelda, The.nes", "Metroid.nes", "Contra.nes",
+            "Mega Man 2.nes", "Castlevania.nes", "Kirby's Adventure.nes", "Duck Hunt.nes", "Excitebike.nes", "Ice Climber.nes"};
+        share_mounted = 1; bat_pct = 80;
+        for (int i = 0; i < 10; i++) snprintf(rom_name[i], sizeof rom_name[i], "%s", demo[i]);
+        rom_n = 10; sys_sel = 0; vis_n = NSYS; for (int i = 0; i < NSYS; i++) vis_sys[i] = i;
+        fav_n = 2; fav[0].sys = 0; strcpy(fav[0].rom, demo[1]); fav[1].sys = 0; strcpy(fav[1].rom, demo[3]);
+        hist_n = 3; for (int i = 0; i < 3; i++) { hist[i].sys = i % 2; strcpy(hist[i].rom, demo[i]); }
+        rom_sel = getenv("NARC_SEL") ? atoi(getenv("NARC_SEL")) : 1;
+        flip_x = 1;
+        if (getenv("NARC_MSG")) snprintf(status_msg, sizeof status_msg, "%s", getenv("NARC_MSG"));
+    }
+    if (getenv("NARC_BENCH")) {
+        struct timespec ta, tb;
+        clock_gettime(CLOCK_MONOTONIC, &ta);
+        for (int i = 0; i < 20; i++) draw_ui(screen, i % NBTN);
+        clock_gettime(CLOCK_MONOTONIC, &tb);
+        fprintf(stderr, "draw_ui: %.2f ms/frame\n",
+                ((tb.tv_sec - ta.tv_sec) * 1e3 + (tb.tv_nsec - ta.tv_nsec) / 1e6) / 20);
+        return 0;
+    }
+    draw_ui(screen, sel);
+    if (fxms >= 0) {                                      /* quit effect at <ms>: static / CRT switch-off still */
+        size_t len = (size_t)f.stride * f.h;
+        unsigned char *snap = malloc(len);
+        memcpy(snap, f.p, len);
+        if (!qfx_load(snap)) return 1;
+        struct timespec ta, tb;
+        clock_gettime(CLOCK_MONOTONIC, &ta);
+        qfx_render(fxms);
+        clock_gettime(CLOCK_MONOTONIC, &tb);
+        fprintf(stderr, "qfx_render(%d): %.2f ms\n", fxms, (tb.tv_sec - ta.tv_sec) * 1e3 + (tb.tv_nsec - ta.tv_nsec) / 1e6);
+    }
+    printf("P6\n%d %d\n255\n", f.w, f.h);
+    for (int y = 0; y < f.h; y++)
+        for (int x = 0; x < f.w; x++) {
+            unsigned char *q = f.p + (size_t)y * f.stride + x * 4;
+            putchar(q[2]); putchar(q[1]); putchar(q[0]);
+        }
+    return 0;
+}
+#else
+/* Progress marker file for the bring-up log (/init's bootlog.c copies /tmp/launcher.log to the card): tells a
+ * screenless failure apart (never got /dev/fb0 vs. got it but drew nothing). */
+static long stage_t0 = -1;
+static void stage(const char *fmt, ...)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    long t = ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+    if (stage_t0 < 0) stage_t0 = t;
+    FILE *f = fopen("/tmp/launcher.log", "a");
+    if (!f) return;
+    fprintf(f, "[%6ld ms] ", t - stage_t0);
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
+
+/* ---- logs on the SHARE partition (readable on a PC: SHARE/logs/) ----
+ *   narc.log       launcher events: every game start, why a start failed, how a game ended (exit code, signal)
+ *   retroarch.log  everything RetroArch and the core print (--verbose, stdout + stderr), one section per start
+ * Both are rotated to *.old at 1 MiB. Before SHARE is mounted only /tmp/launcher.log (RAM) is written. */
+#define LOG_DIR SHARE_MNT "/logs"
+#define LOG_NARC LOG_DIR "/narc.log"
+#define LOG_RA LOG_DIR "/retroarch.log"
+#define LOG_RA_TMP "/tmp/retroarch.log"
+#define LOG_CAP (1L << 20)
+
+static void log_rotate(const char *path)
+{
+    struct stat sb;
+    char old[128];
+    if (stat(path, &sb) || sb.st_size < LOG_CAP) return;
+    snprintf(old, sizeof old, "%s.old", path);
+    rename(path, old);
+}
+
+static void log_line(const char *path, const char *msg)         /* one timestamped line, appended */
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    FILE *f = fopen(path, "a");
+    if (!f) return;
+    time_t wall = time(NULL);
+    char when[32] = "";
+    if (wall > 1700000000) strftime(when, sizeof when, " %Y-%m-%d %H:%M:%S", gmtime(&wall));
+    fprintf(f, "[up %ld.%03lds%s] %s\n", (long)ts.tv_sec, ts.tv_nsec / 1000000L, when, msg);
+    fclose(f);
+}
+
+static void glog(const char *fmt, ...)
+{
+    char msg[400];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    stage("%s", msg);                                     /* /tmp/launcher.log: also in the bring-up log */
+    if (!share_mounted) return;
+    mkdir(LOG_DIR, 0777);
+    log_rotate(LOG_NARC);
+    log_line(LOG_NARC, msg);
+}
+
+static void hold(void)
+{
+    stage("hold(): nothing sensible left to do");
+    for (;;) sleep(2);                                    /* nothing sensible left to do; /init keeps the board alive */
+}
+
+static long now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
+
+static void sysfs_put(const char *path, const char *val)
+{
+    int fd = open(path, O_WRONLY);
+    if (fd < 0) return;
+    ssize_t r = write(fd, val, strlen(val));
+    (void)r;
+    close(fd);
+}
+
+/* v = 0/1 drive the pin, v < 0 make it an input. Already-exported pins are fine. */
+static void gpio_set(int n, int v)
+{
+    char path[64], num[8];
+    snprintf(num, sizeof num, "%d", n);
+    sysfs_put("/sys/class/gpio/export", num);
+    snprintf(path, sizeof path, "/sys/class/gpio/gpio%d/direction", n);
+    sysfs_put(path, v < 0 ? "in" : "out");
+    if (v >= 0) {
+        snprintf(path, sizeof path, "/sys/class/gpio/gpio%d/value", n);
+        sysfs_put(path, v ? "1" : "0");
+    }
+}
+
+/* power the controller MCUs / sticks, exactly like the stock trimui_inputd does before it
+ * opens the UARTs (no shell in this initramfs, so plain sysfs writes, not system()) */
+static void pad_power_on(void)
+{
+    for (int i = 0; i < npwr; i++) gpio_set(pwr_num[i], pwr_val[i]);
+    usleep(100 * 1000);
+}
+
+/* ---- boot-time overrides from the kernel command line (narc.<key>=<value>) ----
+ * Device guesses that could not be checked on hardware can be fixed without touching the code:
+ * rebuild with CMDLINE="... narc.padl=ttyAS5 narc.padr=ttyAS7 narc.rot=270". */
+static int cmdline_find(const char *cmdline, const char *key, char *out, size_t n)
+{
+    char buf[2048];
+    snprintf(buf, sizeof buf, "%s", cmdline);
+    size_t kl = strlen(key);
+    for (char *t = strtok(buf, " \t\r\n"); t; t = strtok(NULL, " \t\r\n"))
+        if (!strncmp(t, key, kl) && t[kl] == '=') { snprintf(out, n, "%s", t + kl + 1); return 1; }
+    return 0;
+}
+
+static const char *cmdline_override;                   /* test hook: used instead of /proc/cmdline */
+
+static int cmdline_arg(const char *key, char *out, size_t n)
+{
+    char buf[2048];
+    if (cmdline_override) return cmdline_find(cmdline_override, key, out, n);
+    int fd = open("/proc/cmdline", O_RDONLY);
+    if (fd < 0) return 0;
+    ssize_t r = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (r <= 0) return 0;
+    buf[r] = 0;
+    return cmdline_find(buf, key, out, n);
+}
+
+static int is_dev_name(const char *v)                  /* bare node name like ttyAS5: no paths */
+{
+    size_t n = strlen(v);
+    if (!n || n > 15) return 0;
+    for (; *v; v++) if (!isalnum((unsigned char)*v)) return 0;
+    return 1;
+}
+
+static speed_t baud_const(int b)
+{
+    switch (b) {
+    case 9600: return B9600;
+    case 19200: return B19200;
+    case 38400: return B38400;
+    case 57600: return B57600;
+    case 115200: return B115200;
+    }
+    return 0;
+}
+
+static void pwr_defaults(void)
+{
+    static const struct { int num, val; } pins[] = DEV_PWR_GPIOS;
+    npwr = 0;
+    for (int i = 0; i < (int)(sizeof pins / sizeof pins[0]) && npwr < MAX_PWR; i++, npwr++) {
+        pwr_num[npwr] = pins[i].num;
+        pwr_val[npwr] = pins[i].val;
+    }
+}
+
+/* narc.pwr=335,12:0,13:in  ->  GPIO 335 high, 12 low, 13 input. An empty value means "touch no GPIO"
+ * (for when the kernel already powers the pad MCUs). Replaces the profile's list. */
+static void pwr_parse(const char *v)
+{
+    npwr = 0;
+    char buf[64];
+    snprintf(buf, sizeof buf, "%s", v);
+    for (char *t = strtok(buf, ","); t && npwr < MAX_PWR; t = strtok(NULL, ",")) {
+        char *colon = strchr(t, ':');
+        int val = 1;
+        if (colon) {
+            *colon++ = 0;
+            if (!strcmp(colon, "in")) val = -1;
+            else if (!strcmp(colon, "0") || !strcmp(colon, "1")) val = atoi(colon);
+            else continue;
+        }
+        char *end;
+        long num = strtol(t, &end, 10);
+        if (end == t || *end || num < 0 || num > 4095) continue;
+        pwr_num[npwr] = (int)num;
+        pwr_val[npwr++] = val;
+    }
+}
+
+static void config_load(void)
+{
+    char v[64];
+    int n = 0;
+    pwr_defaults();
+    if (cmdline_arg("narc.pwr", v, sizeof v)) { pwr_parse(v); n++; }
+    if (cmdline_arg("narc.padl", v, sizeof v) && is_dev_name(v)) { snprintf(pad_dev[0], sizeof pad_dev[0], "/dev/%.15s", v); n++; }
+    if (cmdline_arg("narc.padr", v, sizeof v) && is_dev_name(v)) { snprintf(pad_dev[1], sizeof pad_dev[1], "/dev/%.15s", v); n++; }
+    if (cmdline_arg("narc.baud", v, sizeof v) && baud_const(atoi(v))) {
+        pad_baud = baud_const(atoi(v));
+        pad_baud_alt = 0;                              /* an explicit rate is never second-guessed */
+        n++;
+    }
+    if (cmdline_arg("narc.tz", v, sizeof v) && tz_valid(v)) {
+        tz_apply(v);                                   /* default zone; a saved choice (Settings) replaces it */
+        n++;
+    }
+    stick_fmt = SF_BE16;
+    stick_inv = DEV_STICK_INV;
+    if (cmdline_arg("narc.stick", v, sizeof v)) {
+        static const char *const names[] = {"be16", "le16", "hi8", "lo8", "off"};
+        for (int i = 0; i < 5; i++) if (!strcmp(v, names[i])) { stick_fmt = i; n++; }
+    }
+    if (cmdline_arg("narc.stickinv", v, sizeof v)) {         /* e.g. narc.stickinv=ly,ry ; "none" = no flips */
+        static const char *const axes[] = {"lx", "ly", "rx", "ry"};
+        stick_inv = 0;                                       /* replaces the device default */
+        for (int i = 0; i < 4; i++) if (strstr(v, axes[i])) stick_inv |= 1u << i;
+        n++;
+    }
+    snprintf(cfg_note, sizeof cfg_note, "%s", n ? "CMDLINE OVERRIDES ACTIVE" : "");
+}
+
+/* A pad MCU read at the wrong baud rate produces a steady stream of bytes but never a valid
+ * frame. If a device has a fallback rate, swap to it after 200 such bytes and keep alternating
+ * until frames appear; the first valid frame locks the rate in. */
+static void baud_probe(struct port *p)
+{
+    if ((p->role != R_PADL && p->role != R_PADR) || !pad_baud_alt || p->frames) return;
+    if (p->rx - p->probe_rx < 200) return;
+    p->probe_rx = p->rx;
+    p->baud_alt ^= 1;
+    struct termios t;
+    if (tcgetattr(p->fd, &t) == 0) {
+        speed_t b = p->baud_alt ? pad_baud_alt : pad_baud;
+        cfsetispeed(&t, b);
+        cfsetospeed(&t, b);
+        tcsetattr(p->fd, TCSANOW, &t);
+        tcflush(p->fd, TCIFLUSH);
+    }
+    p->nwin = 0;
+}
+
+static int open_serial(const char *dev, speed_t baud)
+{
+    int fd = open(dev, O_RDWR | O_NOCTTY | O_NONBLOCK);
+    if (fd < 0) fd = open(dev, O_RDONLY | O_NOCTTY | O_NONBLOCK);
+    if (fd < 0) return -1;
+    struct termios t;
+    if (tcgetattr(fd, &t) == 0) {
+        cfmakeraw(&t);
+        if (baud) { cfsetispeed(&t, baud); cfsetospeed(&t, baud); }
+        t.c_cflag |= CLOCAL | CREAD;
+        t.c_cc[VMIN] = 1;                 /* with VMIN=0 an idle read returns 0, which looks like EOF */
+        t.c_cc[VTIME] = 0;
+        tcsetattr(fd, TCSANOW, &t);
+        tcflush(fd, TCIFLUSH);            /* drop anything received at the old baud rate */
+    }
+    return fd;
+}
+
+static int is_serial_name(const char *n)
+{
+    static const char *const pre[] = {"ttyS", "ttyAS", "ttyAMA", "ttyUSB", "ttyACM", "ttyGS", 0};
+    for (int i = 0; pre[i]; i++)
+        if (!strncmp(n, pre[i], strlen(pre[i]))) return 1;
+    return 0;
+}
+
+static int role_for(const char *path)
+{
+    if (!strcmp(path, CON_DEV) || !strcmp(path, CON_DEV2)) return R_CON;
+    if (!strcmp(path, pad_dev[0])) return R_PADL;
+    if (!strcmp(path, pad_dev[1])) return R_PADR;
+    if (strstr(path, "ttyUSB") || strstr(path, "ttyACM") || strstr(path, "ttyGS")) return R_CON;
+    return R_MON;
+}
+
+/* open every serial port in /dev we have not got yet; unknown ones are monitored and shown on screen */
+static void port_scan(void)
+{
+    DIR *d = opendir("/dev");
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!is_serial_name(e->d_name) || strlen(e->d_name) >= sizeof ports[0].name) continue;
+        struct port *p = 0;
+        for (int i = 0; i < nports; i++) if (!strcmp(ports[i].name, e->d_name)) p = &ports[i];
+        if (p && p->fd >= 0) continue;
+        if (!p) {
+            if (nports >= MAX_PORT) continue;
+            p = &ports[nports];
+            memset(p, 0, sizeof *p);
+            snprintf(p->name, sizeof p->name, "%.15s", e->d_name);
+            p->fd = -1;
+        }
+        char path[40];
+        snprintf(path, sizeof path, "/dev/%.15s", e->d_name);
+        p->role = role_for(path);
+        int fd = open_serial(path, p->role == R_CON ? 0 : pad_baud);
+        if (fd < 0) continue;
+        p->fd = fd;
+        if (p == &ports[nports]) nports++;
+    }
+    closedir(d);
+}
+
+/* read everything pending; returns 0, or -1 if the port went away */
+static int port_pump(struct port *p)
+{
+    unsigned char b[64];
+    for (;;) {
+        ssize_t n = read(p->fd, b, sizeof b);
+        if (n > 0) {
+            for (ssize_t i = 0; i < n; i++) {
+                p->rx++;
+                if (p->nlast < 8) p->last[p->nlast++] = b[i];
+                else { memmove(p->last, p->last + 1, 7); p->last[7] = b[i]; }
+                if (p->role == R_CON) console_feed(b[i]);
+                else if (p->role == R_PADL || p->role == R_PADR) pad_feed(p, b[i]);
+            }
+            baud_probe(p);
+            continue;
+        }
+        if (n == 0 || (n < 0 && (errno == EAGAIN || errno == EINTR))) return 0;   /* nothing pending */
+        return -1;                                                                 /* real error (EIO...) */
+    }
+}
+
+/* mirror the status to the debug UART so it can be read from a PC */
+static void uart_log(void)
+{
+    char line[300];
+    int n = snprintf(line, sizeof line, "[NarcOS]");
+    for (int i = 0; i < nports; i++)
+        if (ports[i].fd >= 0)
+            n += snprintf(line + n, sizeof line - n, " %s/%c rx=%lu", ports[i].name,
+                          "MCLR"[ports[i].role], ports[i].rx);
+    for (int i = 0; i < MAX_EV; i++)
+        if (ev_fd[i] > 0 && n < 250) n += snprintf(line + n, sizeof line - n, " | event%d '%s' n=%lu", i, ev_name[i], ev_cnt[i]);
+    n += snprintf(line + n, sizeof line - n, "\r\n");
+    for (int i = 0; i < nports; i++)
+        if (ports[i].fd >= 0 && ports[i].role == R_CON && (!strncmp(ports[i].name, "ttyS", 4) || !strncmp(ports[i].name, "ttyAS", 5))) {
+            ssize_t r = write(ports[i].fd, line, n);
+            (void)r;
+            break;
+        }
+}
+
+/* ---- evdev fallback: any /dev/input/event* gamepad/keys (USB pad, gpio keys, ...) ---- */
+static int ev_min[MAX_EV][2], ev_max[MAX_EV][2], ev_dir[MAX_EV][2];   /* ABS_X / ABS_Y state */
+static void ev_scan(void)
+{
+    char path[32];
+    for (int i = 0; i < MAX_EV; i++) {
+        if (ev_fd[i] > 0) continue;
+        snprintf(path, sizeof path, "/dev/input/event%d", i);
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        ev_fd[i] = fd;
+        ev_cnt[i] = 0;
+        if (ioctl(fd, EVIOCGNAME(sizeof ev_name[i]), ev_name[i]) < 0) snprintf(ev_name[i], sizeof ev_name[i], "?");
+        for (int a = 0; a < 2; a++) {
+            struct input_absinfo ai;
+            ev_min[i][a] = -32768; ev_max[i][a] = 32767; ev_dir[i][a] = 0;
+            if (ioctl(fd, EVIOCGABS(a), &ai) == 0 && ai.maximum > ai.minimum) {
+                ev_min[i][a] = ai.minimum; ev_max[i][a] = ai.maximum;
+            }
+        }
+    }
+}
+
+static void ev_key(int code)
+{
+    switch (code) {
+    case KEY_UP: case BTN_DPAD_UP: kpush(K_UP); break;
+    case KEY_DOWN: case BTN_DPAD_DOWN: kpush(K_DOWN); break;
+    case KEY_LEFT: case BTN_DPAD_LEFT: kpush(K_LEFT); break;
+    case KEY_RIGHT: case BTN_DPAD_RIGHT: kpush(K_RIGHT); break;
+    case KEY_ENTER: case KEY_SPACE: case BTN_EAST: case BTN_START: kpush(K_A); break;
+    case KEY_ESC: case KEY_BACKSPACE: case BTN_SOUTH: kpush(K_B); break;
+    case KEY_F: case BTN_WEST: kpush(K_FAV); break;
+    }
+}
+
+static void ev_abs_dir(int i, int axis, int value)      /* stick: 25%/75% thresholds, press edges only */
+{
+    int lo = ev_min[i][axis], hi = ev_max[i][axis], span = hi - lo;
+    int d = value < lo + span / 4 ? -1 : value > hi - span / 4 ? 1 : 0;
+    if (d && d != ev_dir[i][axis]) {
+        if (axis == 0) kpush(d < 0 ? K_LEFT : K_RIGHT);
+        else kpush(d < 0 ? K_UP : K_DOWN);
+    }
+    ev_dir[i][axis] = d;
+}
+
+static void ev_pump(int i)
+{
+    struct input_event e[16];
+    for (;;) {
+        ssize_t n = read(ev_fd[i], e, sizeof e);
+        if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+        if (n <= 0) { close(ev_fd[i]); ev_fd[i] = 0; return; }       /* device unplugged */
+        for (ssize_t k = 0; k < n / (ssize_t)sizeof e[0]; k++) {
+            if (e[k].type != EV_SYN) ev_cnt[i]++;
+            if (e[k].type == EV_KEY && e[k].value == 1) { ev_total++; ev_lastcode = e[k].code; ev_key(e[k].code); }
+            else if (e[k].type == EV_ABS) {
+                if (e[k].code == ABS_HAT0X && e[k].value) { ev_total++; kpush(e[k].value < 0 ? K_LEFT : K_RIGHT); }
+                else if (e[k].code == ABS_HAT0Y && e[k].value) { ev_total++; kpush(e[k].value < 0 ? K_UP : K_DOWN); }
+                else if (e[k].code == ABS_X || e[k].code == ABS_Y) ev_abs_dir(i, e[k].code, e[k].value);
+            }
+        }
+    }
+}
+
+/* ---- SHARE mount, virtual gamepad, game launch ---- */
+/* create /share/roms/<system> for every system, plus the folders RetroArch writes to (idempotent) */
+static void share_make_dirs(void)
+{
+    static const char *const dirs[] = {"/share/roms", "/share/saves", "/share/states", "/share/bios",
+                                       "/share/screenshots", 0};
+    char path[160];
+    for (int i = 0; dirs[i]; i++) mkdir(dirs[i], 0777);
+    for (int i = 0; i < NSYS; i++) {
+        snprintf(path, sizeof path, SHARE_MNT "/roms/%s", SYSTEMS[i].dir);
+        mkdir(path, 0777);
+    }
+}
+
+static int share_try_mount(void)
+{
+    if (share_mounted) return 1;
+    if (!access(NARC_SHARE_BUSY, F_OK)) return 0;         /* first-boot job (run by /init) still busy */
+    char dev[300] = "";
+    DIR *d = opendir("/sys/class/block");
+    struct dirent *e;
+    while (d && (e = readdir(d)) && !dev[0]) {
+        char p[300], line[160];
+        snprintf(p, sizeof p, "/sys/class/block/%s/uevent", e->d_name);
+        FILE *f = fopen(p, "r");
+        if (!f) continue;
+        while (fgets(line, sizeof line, f))
+            if (!strncasecmp(line, "PARTNAME=SHARE", 14) && (line[14] == '\n' || !line[14]))
+                snprintf(dev, sizeof dev, "/dev/%s", e->d_name);
+        fclose(f);
+    }
+    if (d) closedir(d);
+    if (!dev[0]) return 0;
+    mkdir(SHARE_MNT, 0755);
+    if (mount(dev, SHARE_MNT, "exfat", MS_NOATIME, NULL) == 0) { share_mounted = 1; share_make_dirs(); }
+    else fprintf(stderr, "NarcOS: mount %s on " SHARE_MNT " failed: %s\n", dev, strerror(errno));
+    return share_mounted;
+}
+
+/* Load the saved timezone once SHARE can be mounted (it may not be at first, see NARC_SHARE_BUSY). */
+static void tz_sync(void)
+{
+    if (!tz_loaded && share_try_mount()) tz_load();
+}
+
+static void clock_toggle(void)                         /* Settings > General: 12 / 24 hour clock, apply now, store */
+{
+    tz_sync();
+    clock12 = !clock12;
+    snprintf(status_msg, sizeof status_msg, cfg_write(tz_user ? tz_cur : NULL) == 0 ? "Saved" :
+             "Not saved (no SHARE partition): this session only");
+}
+
+static void bright_change(int dir, int wrap)           /* Settings > General: one step up (+1) / down (-1), apply now, store. wrap: A key, goes round from the dimmest step to 100 % */
+{
+    char p[352];
+    if (!bl_find(p, sizeof p)) {
+        snprintf(status_msg, sizeof status_msg, "No adjustable backlight found");
+        return;
+    }
+    tz_sync();
+    int v = (bright ? bright : 100) + dir * BRIGHT_STEP; /* never set: the panel is assumed to be at full */
+    if (v > 100) v = 100;
+    if (v < BRIGHT_STEP) v = wrap ? 100 : BRIGHT_STEP;
+    bright = v;
+    bl_apply();
+    snprintf(status_msg, sizeof status_msg, cfg_write(tz_user ? tz_cur : NULL) == 0 ? "Saved" :
+             "Not saved (no SHARE partition): this session only");
+}
+
+static void stick_recal(void)                          /* forget the learned centre/range: the next STICK_CAL frames measure it again */
+{
+    for (int k = 0; k < nports; k++) {
+        if (ports[k].role != R_PADL && ports[k].role != R_PADR) continue;
+        memset(ports[k].ax, 0, sizeof ports[k].ax);
+        ports[k].sx = ports[k].sy = 0;
+        ports[k].nav[0] = ports[k].nav[1] = 0;
+    }
+}
+
+static void ctl_toggle(int i)                          /* Settings > Controller: flip an axis (apply now, store) or recalibrate */
+{
+    if (i == 2) {
+        stick_recal();
+        snprintf(status_msg, sizeof status_msg, "Recalibrating: let go of the sticks");
+        return;
+    }
+    tz_sync();                                         /* never overwrite a saved zone we have not read yet */
+    if (i == 0) flip_x = !flip_x; else flip_y = !flip_y;
+    snprintf(status_msg, sizeof status_msg, cfg_write(tz_user ? tz_cur : NULL) == 0 ? "Saved" :
+             "Not saved (no SHARE partition): this session only");
+}
+
+/* ---- RetroArch payload ----
+ * Too big for boot.img, so build.sh stores it raw (4 KiB header "NARCPAY1" + le64 size, then a newc
+ * cpio) at the start of the DEV_PAYLOAD_PART partition of the SD card ("boot-resource"; "userdata" on the Smart Pro S). The first game start unpacks it
+ * into the RAM root file system, which gives /bin/retroarch, the core and libraries in /lib, and /etc/retroarch.cfg.
+ * It is read from the whole disk device, because first-boot setup shrinks boot-resource and userdata
+ * to 64 MiB each; the payload can span both reserved regions. */
+#define PAY_MAGIC "NARCPAY1"
+#define PAY_HDR 4096
+#define PAY_MAX (128ULL << 20)
+
+static unsigned char pay_buf[1 << 16], pay_cp[1 << 16];
+static size_t pay_len, pay_at;
+static uint64_t pay_pos, pay_end;
+static int pay_fd = -1;
+
+static int payload_locate(char *disk, size_t dn, uint64_t *off)
+{
+    for (int n = 0; n < 4; n++) {
+        char p[96], ty[16] = "";
+        snprintf(p, sizeof p, "/sys/block/mmcblk%d/device/type", n);
+        FILE *f = fopen(p, "r");
+        if (!f) continue;
+        if (!fgets(ty, sizeof ty, f)) ty[0] = 0;
+        fclose(f);
+        if (ty[0] != 'S' || ty[1] != 'D' || (ty[2] != '\n' && ty[2] != 0)) continue;   /* SD only */
+        for (int k = 1; k <= 16; k++) {
+            char line[160];
+            int hit = 0;
+            snprintf(p, sizeof p, "/sys/class/block/mmcblk%dp%d/uevent", n, k);
+            f = fopen(p, "r");
+            if (!f) continue;
+            while (fgets(line, sizeof line, f))
+                if (!strncasecmp(line, "PARTNAME=" DEV_PAYLOAD_PART, 9 + sizeof DEV_PAYLOAD_PART - 1) &&
+                    (line[9 + sizeof DEV_PAYLOAD_PART - 1] == '\n' || !line[9 + sizeof DEV_PAYLOAD_PART - 1])) hit = 1;
+            fclose(f);
+            if (!hit) continue;
+            unsigned long long st = 0;
+            snprintf(p, sizeof p, "/sys/class/block/mmcblk%dp%d/start", n, k);
+            f = fopen(p, "r");
+            int ok = f && fscanf(f, "%llu", &st) == 1;
+            if (f) fclose(f);
+            if (!ok) continue;
+            snprintf(disk, dn, "mmcblk%d", n);
+            *off = (uint64_t)st * 512;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+/* read n bytes of the payload stream into dst (dst == NULL: skip them) */
+static int pay_read(void *dst, size_t n)
+{
+    unsigned char *d = dst;
+    while (n) {
+        if (pay_at == pay_len) {
+            if (pay_pos >= pay_end) return -1;
+            size_t want = sizeof pay_buf;
+            if (pay_end - pay_pos < want) want = (size_t)(pay_end - pay_pos);
+            ssize_t r = pread(pay_fd, pay_buf, want, (off_t)pay_pos);
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) return -1;
+            pay_pos += (uint64_t)r;
+            pay_len = (size_t)r;
+            pay_at = 0;
+                    }
+        size_t c = pay_len - pay_at;
+        if (c > n) c = n;
+        if (d) { memcpy(d, pay_buf + pay_at, c); d += c; }
+        pay_at += c;
+        n -= c;
+    }
+    return 0;
+}
+
+static unsigned long pay_hex(const unsigned char *p)
+{
+    char b[9];
+    memcpy(b, p, 8);
+    b[8] = 0;
+    return strtoul(b, NULL, 16);
+}
+
+static int payload_load(void)
+{
+    if (!access("/tmp/payload.ok", F_OK)) return 0;      /* already unpacked */
+    char disk[32], dev[48];
+    uint64_t off = 0;
+    if (payload_locate(disk, sizeof disk, &off)) {
+        snprintf(status_msg, sizeof status_msg, "Payload partition not found");
+        return -1;
+    }
+    snprintf(dev, sizeof dev, "/dev/%s", disk);
+    pay_fd = open(dev, O_RDONLY | O_CLOEXEC);
+    unsigned char h[16];
+    if (pay_fd < 0 || pread(pay_fd, h, 16, (off_t)off) != 16 || memcmp(h, PAY_MAGIC, 8)) {
+        snprintf(status_msg, sizeof status_msg, "No payload on SD card");
+        goto fail;
+    }
+    uint64_t size = 0;
+    for (int i = 7; i >= 0; i--) size = size << 8 | h[8 + i];
+    if (!size || size > PAY_MAX) {
+        snprintf(status_msg, sizeof status_msg, "Bad payload size");
+        goto fail;
+    }
+    pay_pos = off + PAY_HDR;
+    pay_end = pay_pos + size;
+    pay_len = pay_at = 0;
+
+    for (;;) {                                           /* newc cpio: 110 byte header, name, data */
+        unsigned char hd[110], nm[256];
+        if (pay_read(hd, sizeof hd) || memcmp(hd, "070701", 6)) goto bad;
+        unsigned long mode = pay_hex(hd + 14), fsz = pay_hex(hd + 54), nsz = pay_hex(hd + 94);
+        if (nsz < 2 || nsz > sizeof nm - 2) goto bad;
+        nm[0] = '/';
+        if (pay_read(nm + 1, nsz) || pay_read(NULL, (4 - (110 + nsz) % 4) % 4)) goto bad;
+        if (!strcmp((char *)nm + 1, "TRAILER!!!")) break;
+        if (strstr((char *)nm, "..")) goto bad;
+        unsigned long rem = fsz;                         /* data bytes still unread */
+        if ((mode & S_IFMT) == S_IFDIR) {
+            mkdir((char *)nm, 0755);
+        } else if ((mode & S_IFMT) == S_IFREG) {
+            int fd = open((char *)nm, O_WRONLY | O_CREAT | O_TRUNC, mode & 0777);
+            if (fd < 0) goto bad;
+            for (unsigned long left = fsz; left;) {
+                size_t c = left > sizeof pay_cp ? sizeof pay_cp : left;
+                if (pay_read(pay_cp, c) || write(fd, pay_cp, c) != (ssize_t)c) { close(fd); goto bad; }
+                left -= c;
+            }
+            close(fd);
+            rem = 0;
+        }
+        if (pay_read(NULL, rem + (4 - fsz % 4) % 4)) goto bad;   /* unread data + cpio padding */
+    }
+    close(pay_fd);
+    pay_fd = -1;
+    if (access("/bin/retroarch", X_OK)) goto bad;
+    close(open("/tmp/payload.ok", O_WRONLY | O_CREAT, 0600));
+    return 0;
+bad:
+    snprintf(status_msg, sizeof status_msg, "Payload unpack failed (%s)", strerror(errno));
+    unlink("/bin/retroarch");                            /* never leave a half-unpacked tree looking usable */
+fail:
+    if (pay_fd >= 0) close(pay_fd);
+    pay_fd = -1;
+    return -1;
+}
+
+/* The pad MCUs are UARTs, RetroArch wants an input device: mirror the pad state into a uinput
+ * gamepad (joydev numbering follows the key codes: SOUTH 0, EAST 1, NORTH 2, WEST 3, TL 4, TR 5,
+ * TL2 6, TR2 7, SELECT 8, START 9, DPAD UP/DOWN/LEFT/RIGHT 10-13 - see /etc/retroarch.cfg). */
+static const struct { int role, bit, code; } PADBTN[] = {
+    {R_PADR, 5, BTN_SOUTH}, {R_PADR, 4, BTN_EAST}, {R_PADR, 2, BTN_NORTH}, {R_PADR, 3, BTN_WEST},
+    {R_PADL, 0, BTN_TL}, {R_PADR, 0, BTN_TR}, {R_PADL, 1, BTN_TL2}, {R_PADR, 1, BTN_TR2},
+    {R_PADR, 6, BTN_SELECT}, {R_PADR, 7, BTN_START},
+    {R_PADL, 2, BTN_DPAD_UP}, {R_PADL, 5, BTN_DPAD_DOWN}, {R_PADL, 3, BTN_DPAD_LEFT}, {R_PADL, 4, BTN_DPAD_RIGHT},
+};
+#define NPADBTN ((int)(sizeof PADBTN / sizeof PADBTN[0]))
+static const struct { int role, axis, code; } PADAX[] = {      /* joydev axes 0..3 in this order */
+    {R_PADL, 0, ABS_X}, {R_PADL, 1, ABS_Y}, {R_PADR, 0, ABS_RX}, {R_PADR, 1, ABS_RY},
+};
+#define NPADAX ((int)(sizeof PADAX / sizeof PADAX[0]))
+static int uin_fd = -1;
+static unsigned uin_cur;
+static int uin_axv[NPADAX];
+
+static int uin_open(void)
+{
+    static const char *const nodes[] = {"/dev/uinput", "/dev/input/uinput", 0};
+    for (int i = 0; nodes[i] && uin_fd < 0; i++) uin_fd = open(nodes[i], O_WRONLY | O_NONBLOCK);
+    if (uin_fd < 0) return -1;
+    ioctl(uin_fd, UI_SET_EVBIT, EV_KEY);
+    for (int i = 0; i < NPADBTN; i++) ioctl(uin_fd, UI_SET_KEYBIT, PADBTN[i].code);
+    struct uinput_user_dev u;
+    memset(&u, 0, sizeof u);
+    if (stick_fmt != SF_OFF) {
+        ioctl(uin_fd, UI_SET_EVBIT, EV_ABS);
+        for (int i = 0; i < NPADAX; i++) {
+            ioctl(uin_fd, UI_SET_ABSBIT, PADAX[i].code);
+            u.absmin[PADAX[i].code] = -STICK_MAX;
+            u.absmax[PADAX[i].code] = STICK_MAX;
+        }
+    }
+    snprintf(u.name, UINPUT_MAX_NAME_SIZE, "NARC Pad");
+    u.id.bustype = BUS_VIRTUAL; u.id.vendor = 0x474f; u.id.product = 0x0001; u.id.version = 1;
+    if (write(uin_fd, &u, sizeof u) != (ssize_t)sizeof u || ioctl(uin_fd, UI_DEV_CREATE) < 0) {
+        close(uin_fd);
+        uin_fd = -1;
+        return -1;
+    }
+    usleep(300 * 1000);                                  /* let /dev/input/js0 appear before RetroArch scans */
+    return 0;
+}
+
+static void uin_emit(int type, int code, int val)
+{
+    struct input_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = (unsigned short)type; ev.code = (unsigned short)code; ev.value = val;
+    ssize_t r = write(uin_fd, &ev, sizeof ev);
+    (void)r;
+}
+
+static void uin_sync(void)
+{
+    if (uin_fd < 0) return;
+    unsigned now = 0;
+    for (int i = 0; i < NPADBTN; i++)
+        for (int k = 0; k < nports; k++)
+            if (ports[k].fd >= 0 && ports[k].role == PADBTN[i].role && (ports[k].prev & (1u << PADBTN[i].bit)))
+                now |= 1u << i;
+    int av[NPADAX] = {0}, axchg = 0;
+    if (stick_fmt != SF_OFF)
+        for (int i = 0; i < NPADAX; i++)
+            for (int k = 0; k < nports; k++)
+                if (ports[k].fd >= 0 && ports[k].role == PADAX[i].role) { av[i] = PADAX[i].axis ? ports[k].sy : ports[k].sx; break; }
+    for (int i = 0; i < NPADAX; i++) axchg |= av[i] != uin_axv[i];
+    unsigned diff = now ^ uin_cur;
+    if (!diff && !axchg) return;
+    for (int i = 0; i < NPADBTN; i++)
+        if (diff & (1u << i)) uin_emit(EV_KEY, PADBTN[i].code, (now >> i) & 1);
+    for (int i = 0; i < NPADAX; i++)
+        if (av[i] != uin_axv[i]) { uin_emit(EV_ABS, PADAX[i].code, av[i]); uin_axv[i] = av[i]; }
+    uin_emit(EV_SYN, SYN_REPORT, 0);
+    uin_cur = now;
+}
+
+static void uin_release(void)
+{
+    uin_cur = ~0u;
+    unsigned keep = 0;
+    for (int i = 0; i < NPADBTN; i++) uin_emit(EV_KEY, PADBTN[i].code, 0);
+    if (stick_fmt != SF_OFF)
+        for (int i = 0; i < NPADAX; i++) { uin_emit(EV_ABS, PADAX[i].code, 0); uin_axv[i] = 0; }
+    uin_emit(EV_SYN, SYN_REPORT, 0);
+    uin_cur = keep;
+}
+
+static pid_t game_pid = -1;
+
+static int pad_held(int role, unsigned mask)
+{
+    for (int i = 0; i < nports; i++)
+        if (ports[i].fd >= 0 && ports[i].role == role && (ports[i].prev & mask)) return 1;
+    return 0;
+}
+
+/* force-quit combo: MENU (left MCU, bit 7) + START (right MCU, bit 7) held together */
+static int quit_combo_held(void)
+{
+    int menu = 0, start = 0;
+    for (int i = 0; i < nports; i++) {
+        if (ports[i].fd < 0) continue;
+        if (ports[i].role == R_PADL && (ports[i].prev & 0x80)) menu = 1;
+        if (ports[i].role == R_PADR && (ports[i].prev & 0x80)) start = 1;
+    }
+    return menu && start;
+}
+
+static char ra_log[64];                                   /* where this game's RetroArch output goes */
+static long game_t0;                                      /* now_ms() when the running game was started */
+
+static int launch_game(int s, const char *rom)
+{
+    static const char *const dirs[] = {"/share/saves", "/share/states", "/share/bios", "/share/screenshots", 0};
+    char path[256];
+    glog("launch: system '%s', rom '%s', core %s", SYSTEMS[s].dir, rom, SYSTEMS[s].core);
+    if (payload_load() < 0) {                             /* first start: unpack RetroArch from the SD card */
+        glog("launch failed: payload: %s (errno %d: %s)", status_msg, errno, strerror(errno));
+        return -1;
+    }
+    if (access("/bin/retroarch", X_OK) || access(SYSTEMS[s].core, R_OK)) {
+        snprintf(status_msg, sizeof status_msg, "RetroArch or core missing");
+        glog("launch failed: /bin/retroarch %s, core %s %s", access("/bin/retroarch", X_OK) ? "missing/not executable" : "ok",
+             SYSTEMS[s].core, access(SYSTEMS[s].core, R_OK) ? "missing/unreadable" : "ok");
+        return -1;
+    }
+    for (int i = 0; dirs[i]; i++) mkdir(dirs[i], 0777);
+    if (uin_fd < 0 && uin_open() < 0) {
+        fprintf(stderr, "NarcOS: no /dev/uinput, controls will not work\n");
+        glog("warning: cannot open /dev/uinput (%s): controls will not work", strerror(errno));
+    }
+    if ((size_t)snprintf(path, sizeof path, SHARE_MNT "/roms/%s/%s", SYSTEMS[s].dir, rom) >= sizeof path) {
+        glog("launch failed: rom path too long");
+        return -1;
+    }
+    if (access(path, R_OK)) glog("warning: rom %s is not readable (%s)", path, strerror(errno));
+    unlink(NARC_QUITFX);
+
+    /* RetroArch's stdout + stderr (it runs with --verbose) go to SHARE/logs/retroarch.log, or to RAM before SHARE is up */
+    snprintf(ra_log, sizeof ra_log, "%s", share_mounted ? LOG_RA : LOG_RA_TMP);
+    if (share_mounted) { mkdir(LOG_DIR, 0777); log_rotate(LOG_RA); }
+    {
+        char hdr[400];
+        snprintf(hdr, sizeof hdr, "===== retroarch start: system %s, core %s, rom %s =====", SYSTEMS[s].dir, SYSTEMS[s].core, path);
+        log_line(ra_log, hdr);
+        snprintf(hdr, sizeof hdr, "env: NARC_ASPECT=%s NARC_FB=%s LD_LIBRARY_PATH=/lib:/lib64", SYSTEMS[s].aspect, fb_env);
+        log_line(ra_log, hdr);
+    }
+    pid_t p = fork();
+    if (p < 0) {
+        glog("launch failed: fork: %s", strerror(errno));
+        return -1;
+    }
+    if (p == 0) {
+        int t = open("/dev/tty0", O_RDWR);                /* RetroArch's keyboard/tty layer wants a tty on stdin */
+        if (t >= 0) dup2(t, 0);
+        int lf = open(ra_log, O_WRONLY | O_CREAT | O_APPEND, 0666);
+        if (lf < 0) lf = open(LOG_RA_TMP, O_WRONLY | O_CREAT | O_APPEND, 0666);
+        if (lf >= 0) { dup2(lf, 1); dup2(lf, 2); }
+        for (int fd = 3; fd < 64; fd++) close(fd);
+        setenv("NARC_ASPECT", SYSTEMS[s].aspect, 1);
+        if (fb_env[0]) setenv("NARC_FB", fb_env, 1);      /* same geometry/rotation as the launcher */
+        setenv("HOME", "/tmp", 1);
+        setenv("LD_LIBRARY_PATH", "/lib:/lib64", 1);      /* Buildroot's glibc may search lib64 only */
+        execl("/bin/retroarch", "retroarch", "--verbose", "--config", "/etc/retroarch.cfg", "-L", SYSTEMS[s].core, path,
+              (char *)NULL);
+        fprintf(stderr, "NarcOS: exec /bin/retroarch failed: %s\n", strerror(errno));
+        _exit(126);
+    }
+    game_pid = p;
+    game_t0 = now_ms();
+    glog("started retroarch pid %d, output in %s", (int)p, ra_log);
+    status_msg[0] = 0;
+    cur_sys = s;
+    if (rom != cur_rom) snprintf(cur_rom, sizeof cur_rom, "%s", rom);
+    hist_add(s, cur_rom);
+    return 0;
+}
+
+static int launch_entry(const struct recent *e)         /* a favorites / history entry */
+{
+    if (!entry_exists(e)) { snprintf(status_msg, sizeof status_msg, "File not found"); return -1; }
+    return launch_game(e->sys, e->rom);
+}
+
+static struct fbi front, back;
+static int g_fd = -1;
+static struct fb_var_screeninfo g_var;
+static unsigned char *shadow;            /* what is on the panel now (cached RAM, cheap to compare) */
+static int shadow_valid;
+static long last_unblank = -100000;
+static int fb_gone;          /* set when the kernel dropped our /dev/fb0 (display driver replaced it) */
+
+/* The framebuffer is slow, uncached memory: only write the rows that differ from what is already
+ * there. full = rewrite everything (first frame, and the periodic repair pass). */
+static void present(int full)
+{
+    size_t st = (size_t)back.stride;
+    int copied = 0;
+    if (!shadow) shadow = malloc(st * back.h);
+    if (!shadow || !shadow_valid) full = 1;
+    for (int y = 0; y < back.h; y++) {
+        unsigned char *b = back.p + y * st;
+        if (!full && !memcmp(b, shadow + y * st, st)) continue;
+        memcpy(front.p + y * st, b, st);
+        if (shadow) memcpy(shadow + y * st, b, st);
+        copied = 1;
+    }
+    if (shadow) shadow_valid = 1;
+    if (!copied && !full) return;
+    long t = now_ms();
+    if (t - last_unblank >= 2000) { ioctl(g_fd, FBIOBLANK, FB_BLANK_UNBLANK); last_unblank = t; }
+    if (ioctl(g_fd, FBIOPAN_DISPLAY, &g_var) < 0 && errno == ENODEV) fb_gone = 1;
+}
+
+/* Same, over what is on the panel right now. The panel memory is slow and uncached, so it is copied out in one
+ * sequential pass instead of being read pixel by pixel in rotated order. */
+static void quit_fx_fb(void);
+
+/* Play the quit effect over `snap` (a copy of the last game frame, panel layout); leaves the panel black. */
+static void quit_fx(const unsigned char *snap)
+{
+    if (!qfx_load(snap)) return;
+    shadow_valid = 0;
+    long t0 = now_ms(), ms;
+    while ((ms = now_ms() - t0) < QFX_TOTAL_MS) { qfx_render(ms); present(0); }
+    fill_rect(0, 0, LW, LH, RGB(0, 0, 0));
+    present(0);
+    qfx_free();
+}
+
+static void quit_fx_fb(void)
+{
+    size_t len = (size_t)front.stride * front.h;
+    unsigned char *c = malloc(len);
+    if (!c) return;
+    memcpy(c, front.p, len);
+    quit_fx(c);
+    free(c);
+}
+
+/* SELECT + START (right pad, bits 6 and 7): RetroArch's own quit hotkey */
+static int soft_quit_held(void)
+{
+    for (int i = 0; i < nports; i++)
+        if (ports[i].fd >= 0 && ports[i].role == R_PADR && (ports[i].prev & 0xC0) == 0xC0) return 1;
+    return 0;
+}
+
+/* ---- in-game menu ----
+ * A click on MENU (pressed and released without START) freezes RetroArch with SIGSTOP and slides a panel
+ * in from the left edge over the last game frame. The frame is saved first and put back on resume,
+ * because RetroArch only repaints its own picture area. */
+#define GM_N 3
+static const char *const GM_LABEL[GM_N] = {"Resume", "Restart game", "Quit game"};
+static unsigned char *gm_snap;
+static int gm_open, gm_sel, menu_prev, menu_used;
+static long menu_down_ms;                             /* when MENU went down; a hold > 1 s is not a click */
+
+static void gm_draw(int off)                          /* off = how much of the panel is visible */
+{
+    memcpy(back.p, gm_snap, (size_t)back.stride * back.h);
+    int pw = LW * 32 / 100, x = off - pw;
+    int rh = LH * 85 / 1000, gap = LH * 12 / 1000;
+    GX = 0; CL0 = 0; CL1 = 1 << 20;
+    for (int y = 0; y < LH; y++) fill_rect(x, y, pw, 1, bg_at(y));
+    fill_rect(x + pw - 3, 0, 3, LH, C_RING);
+    ftext_c(FT_TITLE, x + pw / 2, LH * 125 / 1000, "Menu", C_TITLE, bg_at(LH * 125 / 1000));
+    int x0 = x + pw * 8 / 100, w = pw * 84 / 100 - 3, y0 = LH * 22 / 100;
+    for (int i = 0; i < GM_N; i++) {
+        int y = y0 + i * (rh + gap), on = i == gm_sel;
+        rgb fill = on ? C_SEL : C_CARD;
+        rrect(x0, y, w, rh, rh / 4, fill, bg_at(y + rh / 2));
+        ftext_l(FT_BODY, x0 + rh * 40 / 100, y + rh / 2, GM_LABEL[i], on ? C_SEL_FG : C_BTN_FG, fill);
+    }
+    draw_hints(x + pw / 2, LH * 93 / 100, "A=OK,B=Back");
+    present(0);
+}
+
+static void gm_forget(void) { free(gm_snap); gm_snap = NULL; gm_open = 0; }
+
+/* 0 = menu is open, -1 = could not pause (game keeps running), -2 = the game had already exited */
+static int gm_start(void)
+{
+    int st = 0;
+    size_t len = (size_t)back.stride * back.h;
+    if (kill(game_pid, SIGSTOP)) return -1;
+    pid_t w = waitpid(game_pid, &st, WUNTRACED);
+    if (w == game_pid && !WIFSTOPPED(st)) { game_pid = -1; return -2; }
+    gm_snap = malloc(len);
+    if (!gm_snap) { kill(game_pid, SIGCONT); return -1; }
+    memcpy(gm_snap, front.p, len);
+    uin_release();                                    /* nothing the player holds may leak into the game */
+    shadow_valid = 0;
+    gm_open = 1;
+    gm_sel = 0;
+    for (int i = 1; i <= 5; i++) { gm_draw(LW * 30 / 100 * i / 5); }
+    return 0;
+}
+
+static void gm_resume(void)
+{
+    memcpy(front.p, gm_snap, (size_t)back.stride * back.h);
+    gm_forget();
+    shadow_valid = 0;
+    ioctl(g_fd, FBIOPAN_DISPLAY, &g_var);
+    kill(game_pid, SIGCONT);
+}
+
+/* What the panel really scans out can differ from what fbdev reports. On the Smart Pro S fbdev
+ * says 1280x720 (virtual 1280x1440) while the display engine reads the very same memory as a
+ * portrait 720x1280 surface, 2880 bytes per row (Knulli issue #121). Drawing with fbdev's numbers
+ * shears the picture, so for such devices (DEV_FB_PORTRAIT, or narc.fb=portrait) the buffer is
+ * treated as the portrait panel it is and rotated in software, like on the Smart Pro.
+ * narc.fb=native trusts fbdev as reported; narc.rot=0|90|180|270 forces the rotation. */
+struct disp { int w, h, stride, rot, forced; };
+
+static struct disp disp_probe(const struct fb_var_screeninfo *v, const struct fb_fix_screeninfo *x)
+{
+    struct disp d = {(int)v->xres, (int)v->yres, (int)x->line_length, 0, 0};
+    char val[16];
+    int portrait = DEV_FB_PORTRAIT, bytes = (int)v->bits_per_pixel / 8;
+    if (cmdline_arg("narc.fb", val, sizeof val)) portrait = !strcmp(val, "portrait");
+    if (portrait && d.w > d.h && bytes > 0) {
+        int stride = (int)v->yres * bytes;                /* portrait width = fbdev height */
+        size_t have = (size_t)x->line_length * v->yres_virtual, used = (size_t)v->yoffset * x->line_length;
+        if (used + (size_t)stride * v->xres <= have) {    /* the portrait page must fit the mapping */
+            d.w = (int)v->yres; d.h = (int)v->xres; d.stride = stride; d.forced = 1;
+        }
+    }
+    d.rot = d.forced ? DEV_FB_ROT : (d.h > d.w ? 90 : 0);
+    if (cmdline_arg("narc.rot", val, sizeof val)) {
+        int r = atoi(val);
+        if (r == 0 || r == 90 || r == 180 || r == 270) d.rot = r;
+    }
+    snprintf(fb_env, sizeof fb_env, "%dx%d:%d:%d", d.w, d.h, d.stride, d.rot);
+    snprintf(fb_note, sizeof fb_note, "%dx%d S%d R%d%s", d.w, d.h, d.stride, d.rot,
+             d.forced ? " PORTRAIT" : "");
+    return d;
+}
+
+int main(void)
+{
+    config_load();
+    stage("launcher started, waiting for /dev/fb0");
+    for (int i = 0; i < 600 && g_fd < 0; i++) {           /* wait up to ~2 min for the display */
+        g_fd = open("/dev/fb0", O_RDWR);
+        if (g_fd < 0) { usleep(200000); }
+        else stage("/dev/fb0 opened after %d tries", i + 1);
+    }
+    if (g_fd < 0) { stage("no /dev/fb0 after 2 minutes: the display driver is not up"); hold(); }
+
+    int tty = open("/dev/tty0", O_RDWR);                  /* stop the text console drawing over us */
+    if (tty >= 0) ioctl(tty, KDSETMODE, KD_GRAPHICS);
+
+    struct fb_fix_screeninfo x;
+    if (ioctl(g_fd, FBIOGET_VSCREENINFO, &g_var) || ioctl(g_fd, FBIOGET_FSCREENINFO, &x)) { stage("FBIOGET_*SCREENINFO failed: %s", strerror(errno)); hold(); }
+    struct fb_var_screeninfo v = g_var;
+    size_t len = (size_t)x.line_length * v.yres_virtual;
+    stage("fb0: %ux%u virtual %ux%u yoff %u bpp %u line %u mem %lu id '%.16s'", v.xres, v.yres, v.xres_virtual,
+          v.yres_virtual, v.yoffset, v.bits_per_pixel, x.line_length, (unsigned long)len, x.id);
+    unsigned char *m = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, g_fd, 0);
+    if (m == MAP_FAILED) { stage("mmap of fb0 failed: %s", strerror(errno)); hold(); }
+
+    struct disp dp = disp_probe(&v, &x);
+    front = (struct fbi){m + (size_t)v.yoffset * x.line_length, dp.w, dp.h, v.bits_per_pixel,
+                         dp.stride, v.red.offset, v.red.length, v.green.offset, v.green.length,
+                         v.blue.offset, v.blue.length};
+    if (!front.rl || !front.gl || !front.bl) {            /* driver did not say: assume common layouts */
+        if (front.bpp == 16) { front.ro = 11; front.rl = 5; front.go = 5; front.gl = 6; front.bo = 0; front.bl = 5; }
+        else                 { front.ro = 16; front.rl = 8; front.go = 8; front.gl = 8; front.bo = 0; front.bl = 8; }
+    }
+    back = front;                                         /* draw off-screen, copy when done: no flicker */
+    back.p = calloc(front.h, front.stride);
+    if (!back.p) hold();
+    begin_frame(&back, dp.rot);                           /* portrait panel held in landscape */
+
+    draw_ui(SC_SPLASH, 0);                                /* splash for 5 s, then the launcher */
+    present(1);
+    stage("splash written to fb0 (%s)", fb_note);
+    pad_power_on();                                       /* before the pad UARTs are opened */
+    for (long t0 = now_ms(), el; (el = now_ms() - t0) < 5000;) {   /* the bar fills while the pads settle */
+        splash_prog = (float)el / 5000.0f;
+        draw_ui(SC_SPLASH, 0);
+        present(0);
+        usleep(40 * 1000);
+    }
+
+    long last_try = -100000, last_draw = -100000, last_log = 0, last_full = 0, last_frame = 0;
+    int screen = SC_HOME, sel = 0, dirty = 1, raw_dirty = 0;
+    int animating = 0, ui_prev = SC_HOME;                 /* animating: something on screen is still moving */
+    unsigned long seen = 0, logged = 0;
+
+    for (;;) {
+        long t = now_ms();
+        if (t - last_try >= 2000) {                       /* ports and devices may show up late */
+            port_scan();
+            ev_scan();
+            if (!tz_loaded && tz_tries < 30 && game_pid <= 0) { tz_tries++; tz_sync(); }
+            last_try = t;
+        }
+
+        struct pollfd pf[MAX_PORT + MAX_EV];
+        int n = 0, pidx[MAX_PORT], evi[MAX_EV];
+        for (int i = 0; i < MAX_PORT; i++) {
+            pidx[i] = -1;
+            if (i < nports && ports[i].fd >= 0) { pidx[i] = n; pf[n++] = (struct pollfd){ports[i].fd, POLLIN, 0}; }
+        }
+        for (int i = 0; i < MAX_EV; i++) {
+            evi[i] = -1;
+            if (ev_fd[i] > 0) { evi[i] = n; pf[n++] = (struct pollfd){ev_fd[i], POLLIN, 0}; }
+        }
+        if (game_pid > 0) animating = 0;
+        poll(pf, n, animating ? 16 : raw_dirty ? 250 : 1000);     /* ~60 frames/s only while an animation runs */
+
+        if (game_pid <= 0) {                              /* display driver swapped fb0 under us: map the new one */
+            struct fb_var_screeninfo cur;
+            if (fb_gone || ioctl(g_fd, FBIOGET_VSCREENINFO, &cur) < 0 ||
+                cur.xres != g_var.xres || cur.yres != g_var.yres || cur.bits_per_pixel != g_var.bits_per_pixel) {
+                fprintf(stderr, "[NarcOS] framebuffer changed, restarting launcher\n");
+                exit(1);                                  /* /init starts a fresh launcher */
+            }
+        }
+                
+        for (int i = 0; i < nports; i++)
+            if (pidx[i] >= 0 && ports[i].fd >= 0 && port_pump(&ports[i]) < 0) { close(ports[i].fd); ports[i].fd = -1; }
+        for (int i = 0; i < MAX_EV; i++)
+            if (evi[i] >= 0 && ev_fd[i] > 0) ev_pump(i);
+
+        unsigned long sum = ev_total;
+        for (int i = 0; i < nports; i++) sum += ports[i].rx;
+        for (int i = 0; i < MAX_EV; i++) sum += ev_cnt[i];
+        if (sum != seen) { seen = sum; raw_dirty = 1; }
+        if (sum != logged && now_ms() - last_log >= 1000) { uart_log(); logged = sum; last_log = now_ms(); }
+
+        if (game_pid > 0) {                               /* a game is running: RetroArch owns screen and pad */
+            int st = 0, forced = 0, ended = 0, relaunch = 0, kk;
+            int m = pad_held(R_PADL, 0x80), sbtn = pad_held(R_PADR, 0x80), click = 0;
+            if (m && !menu_prev) { menu_used = 0; menu_down_ms = now_ms(); }   /* a MENU click = short press + release, no START */
+            if (m && sbtn) menu_used = 1;
+            if (!m && menu_prev && !menu_used && now_ms() - menu_down_ms <= 1000) click = 1;
+            menu_prev = m;
+
+            pid_t w = waitpid(game_pid, &st, WNOHANG);
+            if (w != game_pid && quit_combo_held()) {     /* MENU + START: force quit, no questions asked */
+                kill(game_pid, SIGKILL);
+                w = waitpid(game_pid, &st, 0);
+                forced = 1;
+            }
+            int fx_done = 0;
+            if (w != game_pid && !gm_open && !m && soft_quit_held()) {
+                /* SELECT+START: RetroArch is about to quit by its own hotkey, and tearing down takes a moment in
+                 * which the picture would just sit frozen. Start the effect right now instead: the video driver
+                 * stops drawing once NARC_QUITFX exists, we grab the frame it left, play the effect, and only then
+                 * wait for the process (which is long gone by now). */
+                int qf = open(NARC_QUITFX, O_WRONLY | O_CREAT, 0600);
+                if (qf >= 0) close(qf);
+                usleep(60 * 1000);                    /* let a frame that is being drawn right now finish */
+                quit_fx_fb();
+                fx_done = 1;
+                for (long t1 = now_ms(); w != game_pid && now_ms() - t1 < 3000;) {
+                    w = waitpid(game_pid, &st, WNOHANG);
+                    if (w != game_pid) usleep(10 * 1000);
+                }
+                if (w != game_pid) {                  /* did not quit: do not leave a blank panel behind */
+                    kill(game_pid, SIGKILL);
+                    w = waitpid(game_pid, &st, 0);
+                    forced = 1;
+                }
+            }
+            if (w == game_pid) {
+                ended = 1;
+            } else if (gm_open) {
+                int act = -1, redraw = 0;
+                while ((kk = kpop()) != K_NONE) {
+                    if (kk == K_UP) { gm_sel = (gm_sel + GM_N - 1) % GM_N; redraw = 1; }
+                    else if (kk == K_DOWN) { gm_sel = (gm_sel + 1) % GM_N; redraw = 1; }
+                    else if (kk == K_A) act = gm_sel;
+                    else if (kk == K_B) act = 0;
+                }
+                if (click) act = 0;
+                if (act == 0) {
+                    gm_resume();
+                } else if (act > 0) {
+                    kill(game_pid, SIGKILL);
+                    waitpid(game_pid, &st, 0);
+                    forced = ended = 1;
+                    relaunch = (act == 1);
+                } else if (redraw) {
+                    gm_draw(LW * 30 / 100);
+                }
+            } else {
+                while (kpop() != K_NONE) {}
+                int r = click ? gm_start() : 1;
+                if (r == -2) forced = ended = 1;
+                else if (!gm_open) uin_sync();
+            }
+
+            if (ended) {
+                /* quit (not a crash, not a failed start, not RESTART GAME): static, then the CRT switch-off */
+                unlink(NARC_QUITFX);
+                if (!fx_done && !relaunch && (forced || (WIFEXITED(st) && !WEXITSTATUS(st)))) {
+                    if (gm_open && gm_snap) quit_fx(gm_snap);     /* already a cached copy of the game frame */
+                    else quit_fx_fb();
+                }
+                if (gm_open) gm_forget();
+                {
+                    char how[160], line[220];
+                    if (forced) snprintf(how, sizeof how, "killed by the launcher (force quit / game menu / quit timeout)");
+                    else if (WIFEXITED(st)) snprintf(how, sizeof how, "exited with code %d%s", WEXITSTATUS(st),
+                             WEXITSTATUS(st) == 126 ? " (exec of /bin/retroarch failed)" :
+                             WEXITSTATUS(st) == 127 ? " (dynamic loader: library or symbol missing)" : "");
+                    else if (WIFSIGNALED(st)) snprintf(how, sizeof how, "died from signal %d (%s)%s", WTERMSIG(st),
+                             strsignal(WTERMSIG(st)), WCOREDUMP(st) ? ", core dumped" : "");
+                    else snprintf(how, sizeof how, "ended, raw wait status 0x%x", st);
+                    snprintf(line, sizeof line, "retroarch pid %d %s after %ld ms", (int)game_pid, how, now_ms() - game_t0);
+                    glog("%s", line);
+                    if (ra_log[0]) { char e[240]; snprintf(e, sizeof e, "===== %s =====", line); log_line(ra_log, e); }
+                    if (!forced && (!WIFEXITED(st) || WEXITSTATUS(st))) sync();      /* failure: make sure the logs reach the card */
+                }
+                game_pid = -1;
+                if (!forced && (!WIFEXITED(st) || WEXITSTATUS(st)))
+                    snprintf(status_msg, sizeof status_msg, !WIFEXITED(st) ? "Game crashed" :
+                             WEXITSTATUS(st) == 126 ? "Exec failed" :
+                             WEXITSTATUS(st) == 127 ? "Loader error (libs)" : "Game exited with an error");
+                uin_release();
+                if (!(relaunch && cur_sys >= 0 && launch_game(cur_sys, cur_rom) == 0)) {
+                    shadow_valid = 0; last_full = 0; dirty = 1;
+                }
+            }
+        }
+
+        for (int k; (k = kpop()) != K_NONE;) {
+            if (screen == SC_HOME) {
+                if (k == K_LEFT) sel = (sel + NBTN - 1) % NBTN;
+                else if (k == K_RIGHT) sel = (sel + 1) % NBTN;
+                else if (k == K_UP || k == K_DOWN) sel = (sel + HB_PER_ROW) % NBTN;   /* other row, same column */
+                else if (k == K_A) {
+                    if (sel == HB_GAMES) { share_try_mount(); sys_refresh(); screen = SC_GAMES; }   /* mounting creates the roms folders */
+                    else if (sel == HB_FAV || sel == HB_HIST) {
+                        status_msg[0] = 0;
+                        share_try_mount();
+                        lists_load();
+                        lists_prune();
+                        if (sel == HB_FAV) { fav_sel = fav_top = 0; screen = SC_FAV; }
+                        else { hist_sel = hist_top = 0; screen = SC_HIST; }
+                    }
+                    else if (sel == HB_SETTINGS) { status_msg[0] = 0; tz_sync(); screen = SC_SETTINGS; }
+                    else {
+                        int off = (sel == HB_POWER);
+                        if (off) {
+                            quit_fx(back.p);                  /* static + CRT switch-off over the menu (cached copy), panel ends black */
+                        } else {
+                            draw_msg("Restarting...");
+                            present(1);
+                        }
+                        return off ? NARC_EXIT_POWEROFF : NARC_EXIT_REBOOT;   /* /init does the rest */
+                    }
+                }
+            } else if (screen == SC_GAMES) {
+                if (vis_n && k == K_UP) sys_pos = (sys_pos + vis_n - 1) % vis_n;
+                else if (vis_n && k == K_DOWN) sys_pos = (sys_pos + 1) % vis_n;
+                else if (vis_n && k == K_A) {
+                    status_msg[0] = 0;
+                    share_try_mount();
+                    sys_sel = vis_sys[sys_pos];
+                    scan_roms(sys_sel);
+                    screen = SC_ROMS;
+                } else if (k == K_B) screen = SC_HOME;
+            } else if (screen == SC_ROMS) {
+                if (k != K_A && k != K_FAV) status_msg[0] = 0;
+                if (rom_n && k == K_FAV) fav_toggle(sys_sel, rom_name[rom_sel]);
+                else if (rom_n && k == K_UP) rom_sel = (rom_sel + rom_n - 1) % rom_n;
+                else if (rom_n && k == K_DOWN) rom_sel = (rom_sel + 1) % rom_n;
+                else if (rom_n && k == K_LEFT) rom_sel = rom_sel >= 10 ? rom_sel - 10 : 0;
+                else if (rom_n && k == K_RIGHT) rom_sel = rom_sel + 10 < rom_n ? rom_sel + 10 : rom_n - 1;
+                else if (rom_n && k == K_A) {
+                    draw_msg("Loading...");
+                    present(1);
+                    if (launch_game(sys_sel, rom_name[rom_sel]) == 0) break;
+                } else if (k == K_B) { sys_refresh(); screen = SC_GAMES; }
+            } else if (screen == SC_FAV) {
+                if (k != K_A && k != K_FAV) status_msg[0] = 0;
+                if (fav_n && k == K_UP) fav_sel = (fav_sel + fav_n - 1) % fav_n;
+                else if (fav_n && k == K_DOWN) fav_sel = (fav_sel + 1) % fav_n;
+                else if (fav_n && k == K_LEFT) fav_sel = fav_sel >= 10 ? fav_sel - 10 : 0;
+                else if (fav_n && k == K_RIGHT) fav_sel = fav_sel + 10 < fav_n ? fav_sel + 10 : fav_n - 1;
+                else if (fav_n && k == K_A) {
+                    draw_msg("Loading...");
+                    present(1);
+                    if (launch_entry(&fav[fav_sel]) == 0) break;
+                } else if (fav_n && k == K_FAV) {
+                    fav_toggle(fav[fav_sel].sys, fav[fav_sel].rom);
+                    if (fav_sel >= fav_n) fav_sel = fav_n ? fav_n - 1 : 0;
+                } else if (k == K_B) { status_msg[0] = 0; screen = SC_HOME; }
+            } else if (screen == SC_HIST) {
+                if (k != K_A && k != K_FAV) status_msg[0] = 0;
+                if (hist_n && k == K_UP) hist_sel = (hist_sel + hist_n - 1) % hist_n;
+                else if (hist_n && k == K_DOWN) hist_sel = (hist_sel + 1) % hist_n;
+                else if (hist_n && k == K_LEFT) hist_sel = hist_sel >= 10 ? hist_sel - 10 : 0;
+                else if (hist_n && k == K_RIGHT) hist_sel = hist_sel + 10 < hist_n ? hist_sel + 10 : hist_n - 1;
+                else if (hist_n && k == K_A) {
+                    draw_msg("Loading...");
+                    present(1);
+                    struct recent e = hist[hist_sel];            /* hist[] is reordered by the launch */
+                    if (launch_entry(&e) == 0) break;
+                } else if (hist_n && k == K_FAV) fav_toggle(hist[hist_sel].sys, hist[hist_sel].rom);
+                else if (k == K_B) { status_msg[0] = 0; screen = SC_HOME; }
+            } else if (screen == SC_SETTINGS) {
+                if (k == K_UP) set_sel = (set_sel + NSET - 1) % NSET;
+                else if (k == K_DOWN) set_sel = (set_sel + 1) % NSET;
+                else if (k == K_A && set_sel == 0) { status_msg[0] = 0; screen = SC_GENERAL; }
+                else if (k == K_A && set_sel == 1) { status_msg[0] = 0; screen = SC_CONTROLLER; }
+                else if (k == K_B) screen = SC_HOME;
+            } else if (screen == SC_GENERAL) {
+                if (k == K_UP) gen_sel = (gen_sel + NGEN - 1) % NGEN;
+                else if (k == K_DOWN) gen_sel = (gen_sel + 1) % NGEN;
+                else if (k == K_A && gen_sel == 0) {
+                    status_msg[0] = 0;
+                    tz_sel = tz_index() < 0 ? 0 : tz_index();
+                    screen = SC_TZ;
+                } else if (k == K_A && gen_sel == 1) clock_toggle();
+                else if (gen_sel == 2 && k == K_A) bright_change(-1, 1);
+                else if (gen_sel == 2 && k == K_RIGHT) bright_change(1, 0);
+                else if (gen_sel == 2 && k == K_LEFT) bright_change(-1, 0);
+                else if (k == K_B) { status_msg[0] = 0; screen = SC_SETTINGS; }
+            } else if (screen == SC_CONTROLLER) {
+                if (k == K_UP) ctl_sel = (ctl_sel + NCTL - 1) % NCTL;
+                else if (k == K_DOWN) ctl_sel = (ctl_sel + 1) % NCTL;
+                else if (k == K_A) ctl_toggle(ctl_sel);
+                else if (k == K_B) { status_msg[0] = 0; screen = SC_SETTINGS; }
+            } else if (screen == SC_TZ) {
+                if (k == K_UP) tz_sel = (tz_sel + NTZ - 1) % NTZ;
+                else if (k == K_DOWN) tz_sel = (tz_sel + 1) % NTZ;
+                else if (k == K_LEFT) tz_sel = tz_sel >= 25 ? tz_sel - 25 : 0;
+                else if (k == K_RIGHT) tz_sel = tz_sel + 25 < NTZ ? tz_sel + 25 : NTZ - 1;
+                else if (k == K_A) { tz_choose(tz_sel); screen = SC_GENERAL; }
+                else if (k == K_B) screen = SC_GENERAL;
+            } else if (k == K_B) {
+                screen = SC_HOME;
+            }
+            dirty = 1;
+        }
+
+        t = now_ms();
+        if (game_pid <= 0 && (dirty || animating || (raw_dirty && t - last_draw >= 1000) || t - last_draw >= 5000)) {
+            int full = t - last_full >= 5000;             /* periodic repair in case anything scribbles */
+            if (full) last_full = t;
+            if (screen != ui_prev) { ui_enter(ui_prev, screen); ui_prev = screen; }
+            float real = (float)(t - last_frame) / 1000.0f;   /* a burst starts with a normal frame time, not the idle gap */
+            ui_dt = animating && real < 0.05f ? real : animating ? 0.05f : 0.016f;
+            last_frame = t;
+            ui_busy = 0;
+            draw_ui(screen, sel);
+            animating = ui_busy;
+            present(full);
+            last_draw = t;
+            dirty = raw_dirty = 0;
+        }
+    }
+}
+#endif
