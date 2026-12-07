@@ -666,11 +666,42 @@ static void icon(int kind, int cx, int cy, int sz, rgb fg, rgb bg)
 }
 
 /* ---- launcher UI ---- */
-enum { SC_HOME, SC_GAMES, SC_SETTINGS, SC_ROMS, SC_SPLASH, SC_GENERAL, SC_TZ, SC_FAV, SC_HIST, SC_CONTROLLER, SC_CUSTOM };
+enum { SC_HOME, SC_GAMES, SC_SETTINGS, SC_ROMS, SC_SPLASH, SC_GENERAL, SC_TZ, SC_FAV, SC_HIST, SC_CONTROLLER, SC_CUSTOM, SC_HOMELAYOUT };
 enum { HB_GAMES, HB_FAV, HB_HIST, HB_SETTINGS, HB_RESTART, HB_POWER, NBTN };   /* home buttons, row by row */
-#define HB_PER_ROW 3
 static const char *const BTN_LABEL[NBTN] = {"Games", "Favorites", "History", "Settings", "Restart", "Power off"};
 static const int BTN_ICON[NBTN] = {I_GAMES, I_STAR, I_CLOCK, I_SETTINGS, I_RESTART, I_POWER};
+
+/* Home layout (Settings > Customizability > Home layout): which buttons show, in which order, and how many per row.
+ * home_order is a permutation of the button ids, home_hidden a bit mask by button id (Settings can never be hidden),
+ * hv[0..hv_n) the visible buttons in order: the home selection is a position in hv[]. */
+#define HOME_COLS_MIN 2
+#define HOME_COLS_MAX 4
+#define HOME_COLS_DEF 3
+static int home_order[NBTN] = {HB_GAMES, HB_FAV, HB_HIST, HB_SETTINGS, HB_RESTART, HB_POWER};
+static unsigned home_hidden;
+static int home_cols = HOME_COLS_DEF;
+static int hv[NBTN], hv_n;
+
+static void home_rebuild(void)
+{
+    hv_n = 0;
+    for (int i = 0; i < NBTN; i++)
+        if (!(home_hidden >> home_order[i] & 1u)) hv[hv_n++] = home_order[i];
+}
+static int home_pos(int b)                                /* position of button b on the home screen (0 if not shown) */
+{
+    for (int i = 0; i < hv_n; i++) if (hv[i] == b) return i;
+    return 0;
+}
+static void home_reset(void)
+{
+    static const int def[NBTN] = {HB_GAMES, HB_FAV, HB_HIST, HB_SETTINGS, HB_RESTART, HB_POWER};
+    memcpy(home_order, def, sizeof home_order);
+    home_hidden = 0;
+    home_cols = HOME_COLS_DEF;
+    home_rebuild();
+}
+__attribute__((constructor)) static void home_init(void) { home_reset(); }
 
 /* Colour scheme. The C_* names are the live colours every screen draws with; theme_apply() copies one
  * THEMES[] entry into them. THEMES[0] (Midnight) is the original look and the default. */
@@ -1311,7 +1342,7 @@ struct tzdef { const char *name, *posix; };
 #define NTZ ((int)(sizeof TZS / sizeof TZS[0]))
 static char tz_cur[64];                                /* POSIX string in effect ("" = UTC, nothing set) */
 static char tz_zone[64];                               /* zone name picked in Settings (many zones share one rule) */
-static int tz_sel, tz_top, set_sel, set_top, gen_sel, gen_top, ctl_sel, ctl_top, cust_sel, cust_top, tz_loaded, tz_user;   /* tz_user: zone came from Settings */
+static int tz_sel, tz_top, set_sel, set_top, gen_sel, gen_top, ctl_sel, ctl_top, cust_sel, cust_top, hl_sel, hl_top, tz_loaded, tz_user;   /* tz_user: zone came from Settings */
 static int tz_tries __attribute__((unused));            /* mount/load attempts so far (first minute only) */
 static const char *cfg_dir = SHARE_MNT "/config";      /* test hook */
 
@@ -1339,10 +1370,10 @@ static int tz_index(void)                              /* table entry in effect,
     return -1;
 }
 
-/* rgos.cfg holds every saved setting: tz=, zone= (only once a zone was picked), flipx=, flipy=, clock12=, brightness=, theme= (only when not the default) */
+/* rgos.cfg holds every saved setting: tz=, zone= (only once a zone was picked), flipx=, flipy=, clock12=, brightness=, theme=, homecols=, homehide=, homeorder= (the last four only when not the default) */
 static int cfg_write(const char *z)                    /* z = zone to store, NULL = none; 0 = stored on SHARE, -1 = not */
 {
-    char tmp[160], dst[160], b[320];
+    char tmp[160], dst[160], b[400];
     if (!share_mounted) return -1;
     mkdir(cfg_dir, 0777);
     snprintf(dst, sizeof dst, "%s/rgos.cfg", cfg_dir);
@@ -1353,6 +1384,17 @@ static int cfg_write(const char *z)                    /* z = zone to store, NUL
     n += snprintf(b + n, sizeof b - (size_t)n, "flipx=%d\nflipy=%d\nclock12=%d\n", flip_x, flip_y, clock12);
     if (bright) n += snprintf(b + n, sizeof b - (size_t)n, "brightness=%d\n", bright);
     if (theme) n += snprintf(b + n, sizeof b - (size_t)n, "theme=%d\n", theme);
+    if (home_cols != HOME_COLS_DEF) n += snprintf(b + n, sizeof b - (size_t)n, "homecols=%d\n", home_cols);
+    if (home_hidden) n += snprintf(b + n, sizeof b - (size_t)n, "homehide=%u\n", home_hidden);
+    {
+        int moved = 0;
+        for (int i = 0; i < NBTN; i++) if (home_order[i] != i) moved = 1;
+        if (moved) {
+            n += snprintf(b + n, sizeof b - (size_t)n, "homeorder=");
+            for (int i = 0; i < NBTN; i++) n += snprintf(b + n, sizeof b - (size_t)n, "%d", home_order[i]);
+            n += snprintf(b + n, sizeof b - (size_t)n, "\n");
+        }
+    }
     int ok = write(fd, b, (size_t)n) == n && fsync(fd) == 0;
     close(fd);
     if (!ok || rename(tmp, dst)) { unlink(tmp); return -1; }   /* write + rename: never a half-written file */
@@ -1377,6 +1419,19 @@ __attribute__((unused)) static void tz_load(void)           /* SHARE is mounted:
         else if (!strncmp(line, "flipy=", 6)) flip_y = line[6] == '1';
         else if (!strncmp(line, "clock12=", 8)) clock12 = line[8] == '1';
         else if (!strncmp(line, "theme=", 6)) theme_apply(atoi(line + 6));   /* out of range = the default */
+        else if (!strncmp(line, "homecols=", 9)) {
+            int v = atoi(line + 9);
+            if (v >= HOME_COLS_MIN && v <= HOME_COLS_MAX) home_cols = v;
+        } else if (!strncmp(line, "homehide=", 9)) {
+            home_hidden = (unsigned)strtoul(line + 9, NULL, 10) & ((1u << NBTN) - 1) & ~(1u << HB_SETTINGS);   /* Settings always stays */
+        } else if (!strncmp(line, "homeorder=", 10)) {
+            int o[NBTN], seen = 0, ok = strlen(line + 10) == NBTN;
+            for (int i = 0; ok && i < NBTN; i++) {
+                o[i] = line[10 + i] - '0';
+                if (o[i] < 0 || o[i] >= NBTN || (seen >> o[i] & 1)) ok = 0; else seen |= 1 << o[i];
+            }
+            if (ok) memcpy(home_order, o, sizeof home_order);
+        }
         else if (!strncmp(line, "brightness=", 11)) {
             int v = atoi(line + 11);
             if (v >= BRIGHT_STEP && v <= 100) { bright = v; bl_apply(); }   /* restore the saved level at boot */
@@ -1384,6 +1439,7 @@ __attribute__((unused)) static void tz_load(void)           /* SHARE is mounted:
         else if (!strncmp(line, "zone=", 5) && strlen(line + 5) < sizeof tz_zone) strcpy(tz_zone, line + 5);
     }
     fclose(f);
+    home_rebuild();
 }
 
 __attribute__((unused)) static void tz_choose(int i)        /* picker: use and store TZS[i] */
@@ -1548,10 +1604,24 @@ static void gen_row(int i, struct row *r)
 }
 static void cust_row(int i, struct row *r)
 {
-    (void)i;
+    if (i == 1) { snprintf(r->label, sizeof r->label, "Home layout"); r->kind = RK_CHEV; return; }
     snprintf(r->label, sizeof r->label, "Color scheme");
     snprintf(r->value, sizeof r->value, "%s", THEMES[theme].name);
     r->kind = RK_PLAIN;
+}
+static void hl_row(int i, struct row *r)                 /* 0 = buttons per row, 1..NBTN = the buttons in order, NBTN+1 = reset */
+{
+    if (i == 0) {
+        snprintf(r->label, sizeof r->label, "Buttons per row");
+        snprintf(r->value, sizeof r->value, "%d", home_cols);
+        r->kind = RK_PLAIN;
+    } else if (i <= NBTN) {
+        snprintf(r->label, sizeof r->label, "%s", BTN_LABEL[home_order[i - 1]]);
+        r->kind = RK_SWITCH;
+        r->on = !(home_hidden >> home_order[i - 1] & 1u);
+    } else {
+        snprintf(r->label, sizeof r->label, "Reset layout");
+    }
 }
 static void tz_row(int i, struct row *r)
 {
@@ -1586,13 +1656,14 @@ static void hist_row(int i, struct row *r)
     r->kind = fav_find(hist[i].sys, hist[i].rom) >= 0 ? RK_STAR : RK_PLAIN;
 }
 #define NSET 3
-#define NCUST 1
+#define NCUST 2
+#define NHL (NBTN + 2)
 #define NGEN 3
 #define NCTL 3
 
 /* how deep a screen is: moving to a deeper one slides in from the right, back to a shallower one from the left */
 static const int SC_DEPTH[] = {[SC_HOME] = 0, [SC_GAMES] = 1, [SC_SETTINGS] = 1, [SC_ROMS] = 2, [SC_SPLASH] = 0,
-                               [SC_GENERAL] = 2, [SC_TZ] = 3, [SC_FAV] = 1, [SC_HIST] = 1, [SC_CONTROLLER] = 2, [SC_CUSTOM] = 2};
+                               [SC_GENERAL] = 2, [SC_TZ] = 3, [SC_FAV] = 1, [SC_HIST] = 1, [SC_CONTROLLER] = 2, [SC_CUSTOM] = 2, [SC_HOMELAYOUT] = 3};
 
 __attribute__((unused)) static void ui_enter(int from, int to)                  /* a different screen is about to be drawn */
 {
@@ -1625,7 +1696,12 @@ static void draw_screen(int screen, int sel)
         return;
     }
     if (screen == SC_CUSTOM) {
-        draw_list(screen, "Customizability", NCUST, cust_sel, &cust_top, cust_row, "Nothing here yet", "A=Next,L/R=Change,B=Back");
+        draw_list(screen, "Customizability", NCUST, cust_sel, &cust_top, cust_row, "Nothing here yet", "A=Select,L/R=Change,B=Back");
+        draw_diag();
+        return;
+    }
+    if (screen == SC_HOMELAYOUT) {
+        draw_list(screen, "Home layout", NHL, hl_sel, &hl_top, hl_row, "Nothing here yet", "A=Show/Hide,L/R=Move,B=Back");
         draw_diag();
         return;
     }
@@ -1659,26 +1735,29 @@ static void draw_screen(int screen, int sel)
         return;
     }
 
-    /* home: wordmark and a grid of two rows of HB_PER_ROW buttons, each row centred */
+    /* home: wordmark and a grid of the visible buttons, home_cols per row, the last row centred on its own */
     int ty = LH * 125 / 1000;
     ftext_c(FT_MARK, LW / 2, ty, "RG OS", C_TITLE, bg_at(ty));
 
     int hint_y = LH * 93 / 100;
     int top = LH * 235 / 1000, bot = LH * 875 / 1000;
-    int size = (bot - top) * 100 / (2 * 100 + 14);                      /* 2 rows + one gap of 14 % */
-    int wmax = LW * 84 / 100 * 100 / (HB_PER_ROW * 100 + (HB_PER_ROW - 1) * 14);
+    int n = hv_n, cols = home_cols, rows = (n + cols - 1) / cols;
+    if (sel >= n) sel = n - 1;
+    int size = (bot - top) * 100 / (rows * 100 + (rows - 1) * 14);      /* rows + gaps of 14 % */
+    int wmax = LW * 84 / 100 * 100 / (cols * 100 + (cols - 1) * 14);
     if (size > wmax) size = wmax;
     if (size < 1) size = 1;
     int gap = size * 14 / 100;
-    int y0 = top + (bot - top - (2 * size + gap)) / 2;
+    int y0 = top + (bot - top - (rows * size + (rows - 1) * gap)) / 2;
     int rad = size * 18 / 100, pop = size / 30 + 3;
 
     if (!hp_init || ui_snap) { for (int i = 0; i < NBTN; i++) hp[i] = i == sel; hp_init = 1; }
     for (int i = 0; i < NBTN; i++) hp[i] = follow(hp[i], i == sel ? 1.0f : 0.0f, 20.0f);
 
-    for (int i = 0; i < NBTN; i++) {
-        int row = i / HB_PER_ROW, col = i % HB_PER_ROW;
-        int n_in_row = row == 0 ? HB_PER_ROW : NBTN - HB_PER_ROW;       /* the second row is centred on its own */
+    for (int i = 0; i < n; i++) {
+        int bt = hv[i];
+        int row = i / cols, col = i % cols;
+        int n_in_row = row < rows - 1 ? cols : n - cols * (rows - 1);   /* the last row is centred on its own */
         int x0 = (LW - (n_in_row * size + (n_in_row - 1) * gap)) / 2;
         int x = x0 + col * (size + gap), y = y0 + row * (size + gap);
         float h = hp[i];
@@ -1691,8 +1770,8 @@ static void draw_screen(int screen, int sel)
             rrect(x - pp - 1, y - pp - 1, size + 2 * (pp + 1), size + 2 * (pp + 1), rad + pp + 1, bgc, ringc);
         }
         rrect(x - pp, y - pp, size + 2 * pp, size + 2 * pp, rad + pp, fill, bgc);
-        icon(BTN_ICON[i], x + size / 2, y + size * 39 / 100, size * 46 / 100, fg, fill);
-        ftext_c(FT_LABEL, x + size / 2, y + size * 78 / 100, BTN_LABEL[i], fg, fill);
+        icon(BTN_ICON[bt], x + size / 2, y + size * 39 / 100, size * 46 / 100, fg, fill);
+        ftext_c(FT_LABEL, x + size / 2, y + size * 78 / 100, BTN_LABEL[bt], fg, fill);
     }
 
     draw_hints(LW / 2, hint_y, "<>=Move,A=Select");
@@ -2174,7 +2253,7 @@ int main(int argc, char **argv)
     if (getenv("RGOS_BENCH")) {
         struct timespec ta, tb;
         clock_gettime(CLOCK_MONOTONIC, &ta);
-        for (int i = 0; i < 20; i++) draw_ui(screen, i % NBTN);
+        for (int i = 0; i < 20; i++) draw_ui(screen, i % hv_n);
         clock_gettime(CLOCK_MONOTONIC, &tb);
         fprintf(stderr, "draw_ui: %.2f ms/frame\n",
                 ((tb.tv_sec - ta.tv_sec) * 1e3 + (tb.tv_nsec - ta.tv_nsec) / 1e6) / 20);
@@ -2715,6 +2794,46 @@ static void theme_change(int dir)                      /* Settings > Customizabi
     theme_apply((theme + dir + NTHEMES) % NTHEMES);
     snprintf(status_msg, sizeof status_msg, cfg_write(tz_user ? tz_cur : NULL) == 0 ? "Saved" :
              "Not saved (no SHARE partition): this session only");
+}
+
+static void home_changed(void)                        /* Settings > Customizability > Home layout: apply and store */
+{
+    tz_sync();
+    home_rebuild();
+    snprintf(status_msg, sizeof status_msg, cfg_write(tz_user ? tz_cur : NULL) == 0 ? "Saved" :
+             "Not saved (no SHARE partition): this session only");
+}
+
+static void hl_toggle(int row)                        /* A on a row: cycle the column count, show / hide a button, or reset */
+{
+    if (row == 0) {
+        home_cols = home_cols >= HOME_COLS_MAX ? HOME_COLS_MIN : home_cols + 1;
+    } else if (row <= NBTN) {
+        int b = home_order[row - 1];
+        if (b == HB_SETTINGS) { snprintf(status_msg, sizeof status_msg, "Settings must stay visible"); return; }
+        home_hidden ^= 1u << b;
+    } else {
+        home_reset();
+    }
+    home_changed();
+}
+
+static int hl_move(int row, int dir)                  /* L/R: change the column count, or move a button up (-1) / down (+1); returns the selected row */
+{
+    if (row == 0) {
+        home_cols += dir;
+        if (home_cols < HOME_COLS_MIN) home_cols = HOME_COLS_MAX;
+        if (home_cols > HOME_COLS_MAX) home_cols = HOME_COLS_MIN;
+    } else if (row <= NBTN) {
+        int p = row - 1, q = p + (dir < 0 ? -1 : 1);
+        if (q < 0 || q >= NBTN) return row;
+        int t = home_order[p]; home_order[p] = home_order[q]; home_order[q] = t;
+        row = q + 1;
+    } else {
+        return row;
+    }
+    home_changed();
+    return row;
 }
 
 static void bright_change(int dir, int wrap)           /* Settings > General: one step up (+1) / down (-1), apply now, store. wrap: A key, goes round from the dimmest step to 100 % */
@@ -3523,22 +3642,29 @@ int main(void)
 
         for (int k; (k = kpop()) != K_NONE;) {
             if (screen == SC_HOME) {
-                if (k == K_LEFT) sel = (sel + NBTN - 1) % NBTN;
-                else if (k == K_RIGHT) sel = (sel + 1) % NBTN;
-                else if (k == K_UP || k == K_DOWN) sel = (sel + HB_PER_ROW) % NBTN;   /* other row, same column */
+                if (sel >= hv_n) sel = hv_n - 1;
+                int hb = hv[sel];                                              /* the button under the selection */
+                if (k == K_LEFT) sel = (sel + hv_n - 1) % hv_n;
+                else if (k == K_RIGHT) sel = (sel + 1) % hv_n;
+                else if (k == K_DOWN) sel = sel + home_cols < hv_n ? sel + home_cols : sel % home_cols < hv_n ? sel % home_cols : 0;   /* next row, same column; the last row wraps to the first */
+                else if (k == K_UP) {
+                    int up = sel - home_cols;
+                    if (up < 0) { up = sel; while (up + home_cols < hv_n) up += home_cols; }                                        /* first row wraps to the last row, same column */
+                    sel = up;
+                }
                 else if (k == K_A) {
-                    if (sel == HB_GAMES) { share_try_mount(); sys_refresh(); screen = SC_GAMES; }   /* mounting creates the roms folders */
-                    else if (sel == HB_FAV || sel == HB_HIST) {
+                    if (hb == HB_GAMES) { share_try_mount(); sys_refresh(); screen = SC_GAMES; }   /* mounting creates the roms folders */
+                    else if (hb == HB_FAV || hb == HB_HIST) {
                         status_msg[0] = 0;
                         share_try_mount();
                         lists_load();
                         lists_prune();
-                        if (sel == HB_FAV) { fav_sel = fav_top = 0; screen = SC_FAV; }
+                        if (hb == HB_FAV) { fav_sel = fav_top = 0; screen = SC_FAV; }
                         else { hist_sel = hist_top = 0; screen = SC_HIST; }
                     }
-                    else if (sel == HB_SETTINGS) { status_msg[0] = 0; tz_sync(); screen = SC_SETTINGS; }
+                    else if (hb == HB_SETTINGS) { status_msg[0] = 0; tz_sync(); screen = SC_SETTINGS; }
                     else {
-                        int off = (sel == HB_POWER);
+                        int off = (hb == HB_POWER);
                         if (off) {
                             quit_fx(back.p);                  /* static + CRT switch-off over the menu (cached copy), panel ends black */
                         } else {
@@ -3603,7 +3729,7 @@ int main(void)
                 else if (k == K_A && set_sel == 0) { status_msg[0] = 0; screen = SC_GENERAL; }
                 else if (k == K_A && set_sel == 1) { status_msg[0] = 0; screen = SC_CONTROLLER; }
                 else if (k == K_A && set_sel == 2) { status_msg[0] = 0; screen = SC_CUSTOM; }
-                else if (k == K_B) screen = SC_HOME;
+                else if (k == K_B) { sel = home_pos(HB_SETTINGS); screen = SC_HOME; }   /* back on the Settings button, wherever the layout put it */
             } else if (screen == SC_GENERAL) {
                 if (k == K_UP) gen_sel = (gen_sel + NGEN - 1) % NGEN;
                 else if (k == K_DOWN) gen_sel = (gen_sel + 1) % NGEN;
@@ -3624,9 +3750,17 @@ int main(void)
             } else if (screen == SC_CUSTOM) {
                 if (k == K_UP) cust_sel = (cust_sel + NCUST - 1) % NCUST;
                 else if (k == K_DOWN) cust_sel = (cust_sel + 1) % NCUST;
-                else if (k == K_A || k == K_RIGHT) theme_change(1);
-                else if (k == K_LEFT) theme_change(-1);
+                else if (cust_sel == 0 && (k == K_A || k == K_RIGHT)) theme_change(1);
+                else if (cust_sel == 0 && k == K_LEFT) theme_change(-1);
+                else if (cust_sel == 1 && k == K_A) { status_msg[0] = 0; screen = SC_HOMELAYOUT; }
                 else if (k == K_B) { status_msg[0] = 0; screen = SC_SETTINGS; }
+            } else if (screen == SC_HOMELAYOUT) {
+                if (k == K_UP) hl_sel = (hl_sel + NHL - 1) % NHL;
+                else if (k == K_DOWN) hl_sel = (hl_sel + 1) % NHL;
+                else if (k == K_A) hl_toggle(hl_sel);
+                else if (k == K_LEFT) hl_sel = hl_move(hl_sel, -1);
+                else if (k == K_RIGHT) hl_sel = hl_move(hl_sel, 1);
+                else if (k == K_B) { status_msg[0] = 0; screen = SC_CUSTOM; }
             } else if (screen == SC_TZ) {
                 if (k == K_UP) tz_sel = (tz_sel + NTZ - 1) % NTZ;
                 else if (k == K_DOWN) tz_sel = (tz_sel + 1) % NTZ;
