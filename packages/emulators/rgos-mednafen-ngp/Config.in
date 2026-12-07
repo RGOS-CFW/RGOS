@@ -1,0 +1,4 @@
+config BR2_PACKAGE_RGOS_MEDNAFEN_NGP
+	bool "rgos-mednafen-ngp"
+	help
+	  Beetle NeoPop libretro core (SNK Neo Geo Pocket and Pocket Color)

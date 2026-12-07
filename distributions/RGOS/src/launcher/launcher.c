@@ -827,6 +827,8 @@ static const struct sysdef SYSTEMS[] = {
     {"MAME", "mame", "/lib/mame_libretro.so", ".zip .7z", "1.3333"},
     {"MAME 2003-Plus", "mame2003plus", "/lib/mame2003_plus_libretro.so", ".zip .7z", "1.3333"},
     {"Neo Geo", "neogeo", "/lib/geolith_libretro.so", ".neo .cue .chd", "1.3333"},
+    {"Neo Geo Pocket", "ngp", "/lib/mednafen_ngp_libretro.so", ".ngp .ngc .zip .7z", "1.0526"},
+    {"Neo Geo Pocket Color", "ngpc", "/lib/mednafen_ngp_libretro.so", ".ngp .ngc .zip .7z", "1.0526"},
 };
 #define NSYS ((int)(sizeof SYSTEMS / sizeof SYSTEMS[0]))
 #define SHARE_MNT "/share"
