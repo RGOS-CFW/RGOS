@@ -993,70 +993,128 @@ static struct lanim lanim[16];                          /* per screen id: highli
 
 /* ---- optional local game cover art ----
  * Artwork is supplied by the user; the launcher never downloads or scrapes it.
- * Place uncompressed 24-bit or 32-bit BMP files at:
- *   /share/boxart/<system-folder>/<exact-rom-filename>.bmp
- */
-static unsigned rd16(const unsigned char *p) { return (unsigned)p[0] | ((unsigned)p[1] << 8); }
-static unsigned rd32(const unsigned char *p) { return (unsigned)p[0] | ((unsigned)p[1] << 8) | ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24); }
+ * Put an image at either of:
+ *   /share/boxart/<system-folder>/<exact-rom-filename>.<ext>
+ *   /share/boxart/<system-folder>/<rom-filename-without-extension>.<ext>
+ * <ext> is any of png jpg jpeg bmp gif tga, whatever the size or colour depth. The image is decoded once,
+ * scaled down to fit the panel (keeping its aspect ratio) and cached until another game is selected. */
+#define STBI_NO_HDR
+#define STBI_NO_LINEAR
+#define STBI_NO_PSD
+#define STBI_NO_PIC
+#define STBI_NO_PNM
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+
+#define COVER_MAX_PIXELS (40L * 1000 * 1000)    /* refuse to decode anything bigger (4 bytes/px of RAM) */
+
+static unsigned char *cover_px;                  /* scaled RGB, cover_w * cover_h * 3 */
+static int cover_w, cover_h, cover_state;        /* state: 0 none found, 1 ok, 2 unreadable, 3 too large */
+static char cover_key[640];
+
+static const char *const COVER_EXT[] = {"png", "jpg", "jpeg", "bmp", "gif", "tga", 0};
+
+static FILE *cover_open(const char *dir, const char *rom)
+{
+    char path[640], stem[128];
+    snprintf(stem, sizeof stem, "%s", rom);
+    char *dot = strrchr(stem, '.');
+    if (dot && dot != stem) *dot = 0; else stem[0] = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        const char *base = pass ? stem : rom;
+        if (!*base) continue;
+        for (int i = 0; COVER_EXT[i]; i++) {
+            snprintf(path, sizeof path, SHARE_MNT "/boxart/%s/%s.%s", dir, base, COVER_EXT[i]);
+            FILE *fp = fopen(path, "rb");
+            if (!fp) {                                   /* also accept .PNG, .JPG ... */
+                char up[8]; int k = 0;
+                for (; COVER_EXT[i][k] && k < 7; k++) up[k] = (char)toupper((unsigned char)COVER_EXT[i][k]);
+                up[k] = 0;
+                snprintf(path, sizeof path, SHARE_MNT "/boxart/%s/%s.%s", dir, base, up);
+                fp = fopen(path, "rb");
+            }
+            if (fp) return fp;
+        }
+    }
+    return NULL;
+}
+
+/* decode + box-filter downscale into the cache; never upscales past 4x so tiny art stays crisp-ish */
+static void cover_load(const char *dir, const char *rom, int box_w, int box_h, rgb bg)
+{
+    free(cover_px); cover_px = NULL; cover_w = cover_h = 0; cover_state = 0;
+    FILE *fp = cover_open(dir, rom);
+    if (!fp) return;
+    int iw, ih, n;
+    if (!stbi_info_from_file(fp, &iw, &ih, &n) || iw <= 0 || ih <= 0) { fclose(fp); cover_state = 2; return; }
+    if ((long long)iw * ih > COVER_MAX_PIXELS) { fclose(fp); cover_state = 3; return; }
+    rewind(fp);
+    unsigned char *src = stbi_load_from_file(fp, &iw, &ih, &n, 4);
+    fclose(fp);
+    if (!src) { cover_state = 2; return; }
+
+    int dw = box_w, dh = (int)((long long)box_w * ih / iw);
+    if (dh > box_h) { dh = box_h; dw = (int)((long long)box_h * iw / ih); }
+    if (dw > iw * 4) dw = iw * 4;
+    if (dh > ih * 4) dh = ih * 4;
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    cover_px = malloc((size_t)dw * dh * 3);
+    if (!cover_px) { stbi_image_free(src); cover_state = 2; return; }
+    for (int y = 0; y < dh; y++) {
+        int y0 = (int)((long long)y * ih / dh), y1 = (int)((long long)(y + 1) * ih / dh);
+        if (y1 <= y0) y1 = y0 + 1;
+        for (int x = 0; x < dw; x++) {
+            int x0 = (int)((long long)x * iw / dw), x1 = (int)((long long)(x + 1) * iw / dw);
+            if (x1 <= x0) x1 = x0 + 1;
+            unsigned long r = 0, g = 0, b = 0, cnt = 0;
+            for (int sy = y0; sy < y1 && sy < ih; sy++) {
+                const unsigned char *p = src + ((size_t)sy * iw + x0) * 4;
+                for (int sx = x0; sx < x1 && sx < iw; sx++, p += 4) {
+                    unsigned a = p[3];                  /* composite transparency over the card colour */
+                    r += (p[0] * a + bg.r * (255 - a)) / 255;
+                    g += (p[1] * a + bg.g * (255 - a)) / 255;
+                    b += (p[2] * a + bg.b * (255 - a)) / 255;
+                    cnt++;
+                }
+            }
+            if (!cnt) cnt = 1;
+            unsigned char *q = cover_px + ((size_t)y * dw + x) * 3;
+            q[0] = (unsigned char)(r / cnt); q[1] = (unsigned char)(g / cnt); q[2] = (unsigned char)(b / cnt);
+        }
+    }
+    stbi_image_free(src);
+    cover_w = dw; cover_h = dh; cover_state = 1;
+}
 
 static void draw_game_cover(void)
 {
     if (rom_sel < 0 || rom_sel >= rom_n || sys_sel < 0 || sys_sel >= NSYS)
         return;
 
-    char path[512];
-    snprintf(path, sizeof path, SHARE_MNT "/boxart/%s/%s.bmp",
-             SYSTEMS[sys_sel].dir, rom_name[rom_sel]);
-    FILE *fp = fopen(path, "rb");
     int box_w = LW * 25 / 100, box_h = LH * 48 / 100;
     int bx = LW * 70 / 100, by = LH * 29 / 100;
     if (box_w < 40) box_w = 40;
     if (box_h < 50) box_h = 50;
     rrect(bx - 5, by - 5, box_w + 10, box_h + 10, 8, C_CARD, bg_at(by + box_h / 2));
-    if (!fp) {
-        ftext_c(FT_SMALL, bx + box_w / 2, by + box_h / 2, "No cover art", C_DIM, C_CARD);
-        return;
-    }
 
-    unsigned char hdr[54];
-    if (fread(hdr, 1, sizeof hdr, fp) != sizeof hdr || hdr[0] != 'B' || hdr[1] != 'M' ||
-        rd32(hdr + 14) < 40 || rd16(hdr + 26) != 1 ||
-        (rd16(hdr + 28) != 24 && rd16(hdr + 28) != 32) || rd32(hdr + 30) != 0) {
-        fclose(fp);
-        ftext_c(FT_SMALL, bx + box_w / 2, by + box_h / 2, "Unsupported image", C_DIM, C_CARD);
+    char key[640];
+    snprintf(key, sizeof key, "%s/%s/%dx%d", SYSTEMS[sys_sel].dir, rom_name[rom_sel], box_w, box_h);
+    if (strcmp(key, cover_key) != 0) {
+        cover_load(SYSTEMS[sys_sel].dir, rom_name[rom_sel], box_w, box_h, C_CARD);
+        snprintf(cover_key, sizeof cover_key, "%s", key);
+    }
+    if (cover_state != 1) {
+        const char *msg = cover_state == 0 ? "No cover art" : cover_state == 3 ? "Image too large" : "Unsupported image";
+        ftext_c(FT_SMALL, bx + box_w / 2, by + box_h / 2, msg, C_DIM, C_CARD);
         return;
     }
-    int iw = (int)rd32(hdr + 18), ih = (int)rd32(hdr + 22);
-    int top_down = ih < 0;
-    if (ih < 0) ih = -ih;
-    int bpp = rd16(hdr + 28) / 8;
-    unsigned offset = rd32(hdr + 10);
-    if (iw <= 0 || ih <= 0 || iw > 2048 || ih > 2048) {
-        fclose(fp);
-        return;
+    int dx = bx + (box_w - cover_w) / 2, dy = by + (box_h - cover_h) / 2;
+    for (int y = 0; y < cover_h; y++) {
+        const unsigned char *p = cover_px + (size_t)y * cover_w * 3;
+        for (int x = 0; x < cover_w; x++, p += 3)
+            fill_rect(dx + x, dy + y, 1, 1, RGB(p[0], p[1], p[2]));
     }
-    int dw = box_w, dh = (int)((long long)box_w * ih / iw);
-    if (dh > box_h) { dh = box_h; dw = (int)((long long)box_h * iw / ih); }
-    if (dw < 1 || dh < 1) { fclose(fp); return; }
-    int dx = bx + (box_w - dw) / 2, dy = by + (box_h - dh) / 2;
-    size_t stride = ((size_t)iw * bpp + 3u) & ~3u;
-    unsigned char *row = malloc(stride);
-    if (!row || fseek(fp, (long)offset, SEEK_SET) != 0) {
-        free(row); fclose(fp); return;
-    }
-    for (int y = 0; y < dh; y++) {
-        int sy = (int)((long long)y * ih / dh);
-        int file_y = top_down ? sy : ih - 1 - sy;
-        if (fseek(fp, (long)(offset + (size_t)file_y * stride), SEEK_SET) != 0 ||
-            fread(row, 1, stride, fp) != stride) break;
-        for (int x = 0; x < dw; x++) {
-            int sx = (int)((long long)x * iw / dw);
-            const unsigned char *p = row + (size_t)sx * bpp;
-            fill_rect(dx + x, dy + y, 1, 1, RGB(p[2], p[1], p[0]));
-        }
-    }
-    free(row);
-    fclose(fp);
 }
 
 static void draw_list(int id, const char *title, int n, int sel, int *top, rowfn rf, const char *empty, const char *hint)
