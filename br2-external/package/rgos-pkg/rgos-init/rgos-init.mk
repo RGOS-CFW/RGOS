@@ -3,7 +3,7 @@ RGOS_INIT_SITE = $(RGOS_SRC)/init
 RGOS_INIT_SITE_METHOD = local
 
 define RGOS_INIT_BUILD_CMDS
-	$(TARGET_CC) -static -O2 -Wall $(RGOS_DEFS) -I$(RGOS_SRC)/common -I$(RGOS_GEN) -o $(@D)/rgos-init $(@D)/init.c $(@D)/share.c $(@D)/bootlog.c
+	$(TARGET_CC) -static -O2 -Wall -include $(BR2_EXTERNAL_RGOS_PATH)/device_profile.h -I$(RGOS_SRC)/common -I$(RGOS_GEN) -o $(@D)/rgos-init $(@D)/init.c $(@D)/share.c $(@D)/bootlog.c
 endef
 
 define RGOS_INIT_INSTALL_TARGET_CMDS

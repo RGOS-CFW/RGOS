@@ -131,7 +131,7 @@ FBNEO_URL="${FBNEO_URL:-https://github.com/libretro/FBNeo.git}"
 # the A523 BSP calls its UARTs ttyAS<n>, the A133 BSP ttyS<n>.
 case "$DEVICE" in
     trimui-smart-pro-s) RGOS_DEVICE=tsps; CON_TTY=ttyAS0; PROFILE_MARK=ttyAS7; PAYLOAD_PART=userdata ;;
-    anbernic-rg35xx-h) RGOS_DEVICE=rg35xxh; CON_TTY=ttyS0; PROFILE_MARK=rgos-no-pad-left; PAYLOAD_PART=boot-resource ;;
+    anbernic-rg35xx-h) RGOS_DEVICE=rg35xxh; CON_TTY=ttyS0; PROFILE_MARK=rgosnopadl; PAYLOAD_PART=boot-resource ;;
     *)                  RGOS_DEVICE=tsp;  CON_TTY=ttyS0;  PROFILE_MARK=ttyS4; PAYLOAD_PART=boot-resource ;;
 esac
 RGOS_DEFS="-DRGOS_DEVICE_$(printf '%s' "$RGOS_DEVICE" | tr 'a-z' 'A-Z')"
@@ -264,6 +264,9 @@ write_buildroot_external() {
     log "Copying the Buildroot external tree"
     rm -rf "$EXT"
     cp -r "$ROOT/br2-external" "$EXT"
+    # Buildroot may not propagate command-line make variables into package recipes.
+    # Generate a profile header in the external tree and force-include it at compile time.
+    printf '#define %s 1\\n' "$RGOS_DEFS" > "$EXT/device_profile.h"
 }
 
 build_buildroot() {
