@@ -341,13 +341,22 @@ build_ramdisk() {
         echo "         and rebuild with KMODS_DIR=\$PWD/kmods (the CI workflow does this by default)." >&2
     fi
     cp "$BR_OUT/target/opt/rgos/init" "$WORK/init"
-    if [[ "$RGOS_DEVICE" == tsps || "$RGOS_DEVICE" == rg35xxh || "$RGOS_DEVICE" == rg34xxsp ]]; then RD_MAX="${RD_MAX:-48000000}"; else RD_MAX="${RD_MAX:-3850000}"; fi   # S: boot partition is sized to fit
+    if [[ "$RGOS_DEVICE" == tsps || "$RGOS_DEVICE" == rg34xxsp ]]; then RD_MAX="${RD_MAX:-48000000}"
+    elif [[ "$RGOS_DEVICE" == rg35xxh ]]; then RD_MAX="${RD_MAX:-3300000}"   # 20 MiB boot partition, ~17.6 MB of it is kernel + headers
+    else RD_MAX="${RD_MAX:-3850000}"; fi   # S: boot partition is sized to fit
     python3 -I "$TOOLS/knulli_tool.py" cpio --init "$WORK/init" --extra "$rdx" --output "$RD_FILE"
     if (( $(stat -c %s "$RD_FILE") > RD_MAX )) && [[ -d "$rdx/lib/modules" ]]; then
         # the Smart Pro's boot partition is only 15 MiB: Knulli's modules must not push the boot.img out of it
         echo "warning: ramdisk with Knulli's kernel modules is $(stat -c %s "$RD_FILE") B (> $RD_MAX B); building without them" >&2
         echo "         (raise RD_MAX if the boot partition has room, or keep only the modules you need)" >&2
         rm -rf "$WORK/modules-skipped"; mv "$rdx/lib/modules" "$WORK/modules-skipped"
+        python3 -I "$TOOLS/knulli_tool.py" cpio --init "$WORK/init" --extra "$rdx" --output "$RD_FILE"
+    fi
+    if (( $(stat -c %s "$RD_FILE") > RD_MAX )) && [[ -d "$rdx/lib/firmware" ]]; then
+        # firmware blobs can be 100+ MB (the grab copies every Wi-Fi/BT blob): drop them too rather than overflow the boot partition
+        echo "warning: ramdisk is still $(stat -c %s "$RD_FILE") B (> $RD_MAX B); building without /lib/firmware" >&2
+        echo "         (set FW_KEEP in tools/grab_kmods.sh to ship only the firmware your Wi-Fi/BT chip needs)" >&2
+        rm -rf "$WORK/firmware-skipped"; mv "$rdx/lib/firmware" "$WORK/firmware-skipped"
         python3 -I "$TOOLS/knulli_tool.py" cpio --init "$WORK/init" --extra "$rdx" --output "$RD_FILE"
     fi
     log "Size report (ramdisk must be <= ~3.8 MB for a 15 MiB boot partition)"
