@@ -223,6 +223,16 @@ stage_rootfs() {
     rm -rf "$ROOTFS"
     mkdir -p "$ROOTFS/bin" "$ROOTFS/lib" "$ROOTFS/etc"
     cp "$T/opt/rgos/bin/retroarch" "$ROOTFS/bin/retroarch"
+    # Wi-Fi + core download tools used by the launcher (Settings > Connectivity, Cores): they run from the payload
+    local tool tp
+    for tool in wpa_supplicant wpa_cli dhcpcd curl unzip; do
+        tp="$(find "$T/usr/sbin" "$T/usr/bin" "$T/sbin" "$T/bin" -maxdepth 1 -name "$tool" 2>/dev/null | head -n1 || true)"
+        [[ -n "$tp" ]] || die "Buildroot did not build $tool (needed for Wi-Fi / core download)"
+        cp -L "$tp" "$ROOTFS/bin/$tool"
+    done
+    mkdir -p "$ROOTFS/etc/ssl/certs"
+    [[ -f "$T/etc/ssl/certs/ca-certificates.crt" ]] || die "no CA bundle in Buildroot's target tree (BR2_PACKAGE_CA_CERTIFICATES)"
+    cp -L "$T/etc/ssl/certs/ca-certificates.crt" "$ROOTFS/etc/ssl/certs/"
     cp "$T/opt/rgos/etc/retroarch.cfg" "$ROOTFS/etc/retroarch.cfg"
     if [[ "$RGOS_DEVICE" == rg35xxh || "$RGOS_DEVICE" == rg34xxsp ]]; then
         # The Anbernic H700 devices use Nintendo-labelled face buttons: A right, B bottom,
@@ -231,7 +241,7 @@ stage_rootfs() {
     fi
     # shared libraries: everything the binaries need (glibc only), plus the dynamic loader
     local need lib path
-    need="$(readelf -d "$ROOTFS/bin/retroarch" |
+    need="$(readelf -d "$ROOTFS"/bin/* |
             sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | sort -u)"
     # prebuilt cores installed later by the Core Installer need the C/C++ runtime, whether RetroArch links it or not
     need="$need"$'\n'"libstdc++.so.6"$'\n'"libm.so.6"$'\n'"libdl.so.2"$'\n'"libpthread.so.0"$'\n'"librt.so.1"
