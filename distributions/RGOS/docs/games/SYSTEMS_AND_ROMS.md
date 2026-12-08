@@ -38,13 +38,13 @@ A system's core must be present in `cores/` (it is preinstalled on first launch)
 | WonderSwan Color | `wswanc` | Beetle Cygne | .wsc .pc2 .zip |
 | Capcom CPS1 / CPS2 / CPS3 | `cps1` `cps2` `cps3` | FBAlpha 2012 | .zip |
 | FinalBurn Neo | `fbneo` | FBNeo | .zip .7z |
-| MAME | `mame` | MAME | .zip .7z |
+| MAME | `mame` | MAME 2003-Plus | .zip .7z |
 | MAME 2003-Plus | `mame2003plus` | MAME 2003-Plus | .zip .7z |
 | Neo Geo | `neogeo` | Geolith | .neo .cue .chd |
 | Neo Geo Pocket | `ngp` | Beetle NeoPop | .ngp .ngc .zip .7z |
 | Neo Geo Pocket Color | `ngpc` | Beetle NeoPop | .ngp .ngc .zip .7z |
 | PC Engine | `pce` | Beetle PCE Fast | .pce .cue .ccd .chd .iso .img .bin |
-| PICO-8 | `pico8` | FAKE-08 | .p8 .png |
+| PICO-8 | `pico8` | Retro8 | .p8 .png |
 | PlayStation | `psx` | PCSX-ReARMed | .cue .chd .pbp .iso .bin .img .mdf .toc .cbn .ccd .m3u .exe |
 | Sega Dreamcast | `dreamcast` | Flycast | .gdi .cdi .chd .cue .m3u |
 

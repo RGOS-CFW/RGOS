@@ -289,36 +289,45 @@ stage_cores() {
     local cache="$WORK/dl/cores" out="$ROOTFS/cores-pre"
     rm -rf "$cache" "$out"
     mkdir -p "$cache" "$out"
-    # the core list is the launcher's CORES[] table, so the two cannot drift apart
+
+    # Keep this list derived from the launcher's CORES[] table so package names cannot
+    # drift from the launcher's installer. Missing packages are build failures,
+    # never warnings that silently produce a partially working release.
     local -a cores=()
     mapfile -t cores < <(tr -d '\r' < "$FRONTEND_SRC/launcher.c" |
-                         sed -n 's/^[[:space:]]*{"\([a-z0-9_]*_libretro\.so\)", ".*/\1/p')
+                         sed -n 's/^[[:space:]]*{"\([a-z0-9_]*_libretro\.so\)", ".*/\1/p' | sort -u)
     ((${#cores[@]} > 0)) || die "no cores found in the launcher's CORES[] table"
-    local c hdr ok=0
+
+    local c hdr
     for c in "${cores[@]}"; do
-        if curl -fsSL --retry 3 --connect-timeout 30 -o "$cache/$c.zip" "$base$c.zip" && unzip -tqq "$cache/$c.zip" >/dev/null 2>&1; then
-            hdr="$(unzip -p "$cache/$c.zip" "$c" 2>/dev/null | head -c 20 | od -An -tx1 | tr -d ' \n' || true)"
-            if [[ "${hdr:0:8}" == 7f454c46 && "${hdr:8:2}" == 02 && "${hdr:36:2}" == b7 ]]; then ok=$((ok + 1)); continue; fi
-            echo "warning: $c from $base is not an aarch64 ELF; skipped" >&2
-        else
-            echo "warning: could not download $base$c.zip; skipped" >&2
+        if ! curl -fLsS --retry 3 --retry-all-errors --connect-timeout 30 \
+                -o "$cache/$c.zip" "$base$c.zip"; then
+            die "required core $c is unavailable at $base$c.zip; fix the core name/source before releasing"
         fi
-        rm -f "$cache/$c.zip"
+        if ! unzip -tqq "$cache/$c.zip" >/dev/null 2>&1; then
+            die "required core package $c.zip is not a valid ZIP archive"
+        fi
+        hdr="$(unzip -p "$cache/$c.zip" "$c" 2>/dev/null | head -c 20 | od -An -tx1 | tr -d ' \n' || true)"
+        if [[ "${hdr:0:8}" != 7f454c46 || "${hdr:8:2}" != 02 || "${hdr:36:2}" != b7 ]]; then
+            die "required core $c is not a 64-bit AArch64 ELF shared object"
+        fi
     done
-    ((ok > 0)) || die "no core could be downloaded from $base (set CORES_URL, or PREINSTALL_CORES=0 to build without cores)"
-    # the payload area is 128 MiB (4 KiB header, RetroArch + libs already in $ROOTFS): smallest packages first
+
+    # The payload partition is fixed at 128 MiB. Never drop a core to make the
+    # image appear successful: fail with the exact required/available sizes.
     local budget used=0 sz
     budget=$((128 * 1024 * 1024 - 4096 - 4 * 1024 * 1024 - $(du -sb "$ROOTFS" | cut -f1)))
+    ((budget > 0)) || die "base payload already exceeds the available payload area ($budget bytes left)"
     while read -r sz c; do
         c="${c##*/}"
-        if ((used + sz > budget)); then
-            echo "warning: $c ($sz B) does not fit the payload area; left out" >&2
-            continue
-        fi
+        ((used + sz <= budget)) || die "all ${#cores[@]} required cores need $((used + sz)) bytes, but only $budget bytes are available; reduce payload size or increase the payload partition"
         cp "$cache/$c" "$out/$c"
         used=$((used + sz))
     done < <(stat -c '%s %n' "$cache"/*.zip | sort -n)
-    echo "preinstalled cores: $(ls "$out" | wc -l) packages, $used B (budget $budget B)"
+    local installed
+    installed="$(find "$out" -maxdepth 1 -type f -name '*.zip' | wc -l)"
+    [[ "$installed" -eq "${#cores[@]}" ]] || die "core staging incomplete: staged $installed of ${#cores[@]} required packages"
+    echo "preinstalled cores: $installed/${#cores[@]} packages, $used B (budget $budget B)"
 }
 
 build_ramdisk() {

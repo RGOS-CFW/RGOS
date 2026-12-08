@@ -14,10 +14,24 @@ for f in ["config/buildroot/rgos_defconfig", "config/buildroot/rgos_tsps_defconf
 build = (ROOT / "scripts/build.sh").read_text()
 check("emulators" not in build and "libretro.git" not in build, "build.sh builds no cores from source")
 check("stage_cores" in build and "buildbot.libretro.com" in build and "cores-pre" in build, "build.sh downloads the buildbot cores into the payload")
+check("required core" in build and "core staging incomplete" in build and "does not fit" not in build,
+      "build fails instead of silently skipping unavailable or oversized cores")
 launcher0 = (ROOT / "work/rgos-frontend/launcher.c").read_text()
 check("cores_preinstall" in launcher0 and "/cores-pre/" in launcher0 and ".preinstalled" in launcher0, "launcher preinstalls the payload's cores once")
 launcher = (ROOT / "work/rgos-frontend/launcher.c").read_text()
-check('"/lib/' not in launcher, "launcher does not look for cores in /lib")
+check(not re.search(r'"/lib/[^"]*_libretro\.so', launcher), "launcher does not look for cores in /lib")
+check('"MAME", "mame", "mame2003_plus_libretro.so"' in launcher and
+      '"MAME / MAME 2003-Plus"' in launcher,
+      "MAME uses the compact buildbot core instead of the 112 MB current MAME package")
+check('"PICO-8", "pico8", "retro8_libretro.so"' in launcher and
+      '"retro8_libretro.so", "Retro8 (PICO-8)"' in launcher and
+      "fake08_libretro.so" not in launcher,
+      "PICO-8 uses the available Retro8 buildbot package instead of the missing FAKE-08 package")
+systems_block = launcher.split("static const struct sysdef SYSTEMS[] = {", 1)[1].split("};", 1)[0]
+cores_block = launcher.split("static const struct coredef CORES[] = {", 1)[1].split("};", 1)[0]
+system_cores = set(re.findall(r'"([a-z0-9_]+_libretro\\.so)"', systems_block))
+listed_cores = set(re.findall(r'"([a-z0-9_]+_libretro\\.so)"', cores_block))
+check(system_cores <= listed_cores, "every system's selected core is included in the preinstall list")
 for f in ["config/buildroot/rgos_defconfig", "config/buildroot/rgos_tsps_defconfig"]:
     t = (ROOT / f).read_text()
     check(all(k in t for k in ["WPA_SUPPLICANT=y", "DHCPCD=y", "LIBCURL_CURL=y", "CA_CERTIFICATES=y", "UNZIP=y"]), f + " has the Wi-Fi tools")
