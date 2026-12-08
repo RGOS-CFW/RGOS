@@ -67,6 +67,30 @@ copy_firmware() {
     fi
     echo "firmware: $(find "$out/firmware" -type f | wc -l) files (FW_ALL=1 copies everything)"
 }
+# fetch_sdd <squashfs>: the XR829 driver opens /lib/firmware/sdd_xr829.bin. Knulli may keep it outside lib/firmware
+# (or only as a symlink), so when it was not copied above look for it anywhere in the image and copy it in.
+fetch_sdd() {
+    local sq="$1" rel tgt
+    [[ "$FW_KEEP" == *xr829* ]] || return 0
+    [[ -e "$out/firmware/sdd_xr829.bin" ]] && return 0
+    rel="$(unsquashfs -l "$sq" 2>/dev/null | sed -En 's|^squashfs-root/||; /(^|\/)sdd_xr829\.bin$/{p;q}' )"
+    [[ -n "$rel" ]] || { echo "warning: sdd_xr829.bin not found anywhere in $sq (Wi-Fi will not work)" >&2; return 0; }
+    rm -rf "$t/sdd"; unsquashfs -n -d "$t/sdd" "$sq" "$rel" >/dev/null 2>&1 || true
+    if [[ -L "$t/sdd/$rel" ]]; then      # symlink: extract what it points at, then copy that
+        tgt="$(readlink "$t/sdd/$rel")"
+        [[ "$tgt" == /* ]] || tgt="$(dirname "$rel")/$tgt"
+        tgt="$(realpath -m --relative-to=/ "/$tgt")"
+        unsquashfs -n -d "$t/sdd" "$sq" "$tgt" >/dev/null 2>&1 || true
+        rel="$tgt"
+    fi
+    if [[ -f "$t/sdd/$rel" ]]; then
+        mkdir -p "$out/firmware"; cp -L "$t/sdd/$rel" "$out/firmware/sdd_xr829.bin"
+        echo "firmware: sdd_xr829.bin taken from $rel"
+    else
+        echo "warning: could not extract sdd_xr829.bin ($rel) from $sq (Wi-Fi will not work)" >&2
+    fi
+    rm -rf "$t/sdd"
+}
 for part in "${dev}"p[0-9]* "${dev}"[0-9]*; do
     [[ -b "$part" ]] || continue
     mount -o ro "$part" "$t/p" 2>/dev/null || continue
@@ -88,6 +112,7 @@ for part in "${dev}"p[0-9]* "${dev}"[0-9]*; do
                 copy_firmware "$t/fw/lib/firmware"
             fi
             rm -rf "$t/fw"
+            fetch_sdd "$sq"
         fi
     done < <(find "$t/p" -maxdepth 3 -type f -size +1M 2>/dev/null | while IFS= read -r f; do
                  [[ "$(head -c4 "$f" 2>/dev/null)" == hsqs ]] && printf '%s\n' "$f"    # squashfs magic (little endian)
