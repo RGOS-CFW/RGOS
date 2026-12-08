@@ -205,12 +205,12 @@ int main(void)
             share_mounted = 1; tz_loaded = 1; tz_user = 0;
             snprintf(f, sizeof f, "%s/rgos.cfg", cd); unlink(f);
             home_reset();
-            check(hv_n == NBTN && home_cols == 3 && hv[0] == HB_GAMES && hv[3] == HB_SETTINGS, "home layout: default is six buttons, three per row, original order");
+            check(hv_n == NBTN && home_cols == 3 && hv[0] == HB_GAMES && hv[3] == HB_CORES && hv[4] == HB_SETTINGS, "home layout: default is seven buttons, three per row, original order");
             hl_toggle(2);                                              /* row 2 = second button in order = Favorites */
             check(hv_n == NBTN - 1 && (home_hidden >> HB_FAV & 1) && hv[1] == HB_HIST && !strcmp(status_msg, "Saved"), "home layout: a button can be hidden, and it saves");
-            hl_toggle(1 + 3);                                          /* Settings sits at order position 3 */
+            hl_toggle(1 + 4);                                          /* Settings sits at order position 4 */
             check(hv_n == NBTN - 1 && !(home_hidden >> HB_SETTINGS & 1) && strstr(status_msg, "Settings must stay"), "home layout: Settings cannot be hidden");
-            check(home_pos(HB_SETTINGS) == 2, "home layout: position of Settings follows the hidden button");
+            check(home_pos(HB_SETTINGS) == 3, "home layout: position of Settings follows the hidden button");
             int r = hl_move(1, 1);                                     /* move Games down one place */
             check(r == 2 && home_order[0] == HB_FAV && home_order[1] == HB_GAMES, "home layout: R moves a button down and the selection follows it");
             check(hl_move(1, -1) == 1 && hl_move(NBTN, 1) == NBTN, "home layout: moving past either end does nothing");
@@ -220,11 +220,11 @@ int main(void)
             check(home_cols == 2, "home layout: buttons per row wraps 4 -> 2");
             hl_toggle(0);
             check(home_cols == 3, "home layout: A cycles the buttons per row");
-            home_cols = 4; { static const int o2[NBTN] = {HB_POWER, HB_FAV, HB_HIST, HB_SETTINGS, HB_RESTART, HB_GAMES}; memcpy(home_order, o2, sizeof home_order); } home_hidden = 1u << HB_HIST; home_changed();
+            home_cols = 4; { static const int o2[NBTN] = {HB_POWER, HB_FAV, HB_HIST, HB_CORES, HB_SETTINGS, HB_RESTART, HB_GAMES}; memcpy(home_order, o2, sizeof home_order); } home_hidden = 1u << HB_HIST; home_changed();
             home_reset(); home_cols = 3; tz_load();
-            check(home_cols == 4 && home_order[0] == HB_POWER && home_order[5] == HB_GAMES && home_hidden == (1u << HB_HIST) && hv_n == NBTN - 1, "home layout: order, hidden buttons and columns restored from the config file");
+            check(home_cols == 4 && home_order[0] == HB_POWER && home_order[6] == HB_GAMES && home_hidden == (1u << HB_HIST) && hv_n == NBTN - 1, "home layout: order, hidden buttons and columns restored from the config file");
             { int seen = 0; for (int i = 0; i < NBTN; i++) seen |= 1 << home_order[i]; check(seen == (1 << NBTN) - 1, "home layout: order stays a permutation"); }
-            FILE *bad = fopen(f, "w"); if (bad) { fputs("homecols=9\nhomehide=63\nhomeorder=001234\n", bad); fclose(bad); }
+            FILE *bad = fopen(f, "w"); if (bad) { fputs("homecols=9\nhomehide=127\nhomeorder=0012345\n", bad); fclose(bad); }
             home_reset(); tz_load();
             check(home_cols == 3 && home_order[0] == HB_GAMES && !(home_hidden >> HB_SETTINGS & 1) && hv_n == 1, "home layout: bad values ignored, Settings never hidden even with every bit set");
             hl_toggle(NBTN + 1);

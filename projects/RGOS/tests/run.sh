@@ -34,15 +34,9 @@ gcc -Wall -I"$T" -o "$T/gfx_t" "$T/gfx/drivers/rgos_gfx.c" projects/RGOS/tests/t
 echo "== share.c: first-boot SHARE partition (S + A133 layouts) =="
 python3 projects/RGOS/tests/test_share.py | tail -4 || rc=1
 python3 projects/RGOS/tests/test_share.py >/dev/null || rc=1
-python3 projects/RGOS/tests/test_gamegear.py || rc=1
-python3 projects/RGOS/tests/test_genesis.py || rc=1
-python3 projects/RGOS/tests/test_mastersystem.py || rc=1
-python3 projects/RGOS/tests/test_neogeo.py || rc=1
-python3 projects/RGOS/tests/test_ngp.py || rc=1
-python3 projects/RGOS/tests/test_pce.py || rc=1
-python3 projects/RGOS/tests/test_pico8.py || rc=1
-python3 projects/RGOS/tests/test_ps1.py || rc=1
-python3 projects/RGOS/tests/test_snes.py || rc=1
+echo "== core installer (no cores in the image) =="
+python3 projects/RGOS/tests/test_cores.py | tail -3 || rc=1
+python3 projects/RGOS/tests/test_cores.py >/dev/null || rc=1
 echo "== kernel modules (KMODS_DIR) + compact layout =="
 python3 projects/RGOS/tests/test_kmods.py >/dev/null && echo ok || rc=1
 python3 projects/RGOS/tests/test_tsps_target.py || rc=1
