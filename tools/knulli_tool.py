@@ -846,15 +846,20 @@ def cmd_kmods(a):
     for d in a.extra_dir or []:                 # Wi-Fi/Bluetooth firmware blobs: the kernel looks in /lib/firmware
         fw = os.path.join(d, "firmware")
         if os.path.isdir(fw):
-            n = 0
+            n = skipped = 0
             for root, _, files in os.walk(fw, followlinks=True):
                 for fn in files:
-                    out = os.path.join(a.output, "lib", "firmware", os.path.relpath(os.path.join(root, fn), fw))
+                    sp = os.path.join(root, fn)
+                    if not os.path.isfile(sp):      # dangling symlink (target not shipped in the image): skip
+                        skipped += 1
+                        continue
+                    out = os.path.join(a.output, "lib", "firmware", os.path.relpath(sp, fw))
                     os.makedirs(os.path.dirname(out), exist_ok=True)
-                    with open(os.path.join(root, fn), "rb") as src, open(out, "wb") as dst:
+                    with open(sp, "rb") as src, open(out, "wb") as dst:
                         dst.write(src.read())
                     n += 1
-            print(f"firmware       : {fw}: {n} files -> /lib/firmware")
+            print(f"firmware       : {fw}: {n} files -> /lib/firmware"
+                  + (f" ({skipped} dangling symlinks skipped)" if skipped else ""))
     for base, data in kos.items():
         with open(os.path.join(dest, base), "wb") as f:
             f.write(data)
