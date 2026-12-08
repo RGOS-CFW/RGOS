@@ -341,8 +341,9 @@ build_ramdisk() {
         echo "         and rebuild with KMODS_DIR=\$PWD/kmods (the CI workflow does this by default)." >&2
     fi
     cp "$BR_OUT/target/opt/rgos/init" "$WORK/init"
-    if [[ "$RGOS_DEVICE" == tsps || "$RGOS_DEVICE" == rg34xxsp ]]; then RD_MAX="${RD_MAX:-48000000}"
+    if [[ "$RGOS_DEVICE" == tsps ]]; then RD_MAX="${RD_MAX:-48000000}"
     elif [[ "$RGOS_DEVICE" == rg35xxh ]]; then RD_MAX="${RD_MAX:-3300000}"   # 20 MiB boot partition, ~17.6 MB of it is kernel + headers
+    elif [[ "$RGOS_DEVICE" == rg34xxsp ]]; then RD_MAX="${RD_MAX:-4000000}"  # 21 MiB boot partition, ~17.7 MB of it is kernel + headers
     else RD_MAX="${RD_MAX:-3850000}"; fi   # S: boot partition is sized to fit
     python3 -I "$TOOLS/knulli_tool.py" cpio --init "$WORK/init" --extra "$rdx" --output "$RD_FILE"
     if (( $(stat -c %s "$RD_FILE") > RD_MAX )) && [[ -d "$rdx/lib/modules" ]]; then
