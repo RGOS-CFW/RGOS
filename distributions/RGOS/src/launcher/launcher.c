@@ -671,7 +671,7 @@ static void icon(int kind, int cx, int cy, int sz, rgb fg, rgb bg)
 }
 
 /* ---- launcher UI ---- */
-enum { SC_HOME, SC_GAMES, SC_SETTINGS, SC_ROMS, SC_SPLASH, SC_GENERAL, SC_TZ, SC_FAV, SC_HIST, SC_CONTROLLER, SC_CUSTOM, SC_HOMELAYOUT, SC_CORES };
+enum { SC_HOME, SC_GAMES, SC_SETTINGS, SC_ROMS, SC_SPLASH, SC_GENERAL, SC_TZ, SC_FAV, SC_HIST, SC_CONTROLLER, SC_CUSTOM, SC_HOMELAYOUT, SC_CORES, SC_CONN, SC_WIFI, SC_PASS };
 enum { HB_GAMES, HB_FAV, HB_HIST, HB_CORES, HB_SETTINGS, HB_RESTART, HB_POWER, NBTN };   /* home buttons, row by row */
 static const char *const BTN_LABEL[NBTN] = {"Games", "Favorites", "History", "Cores", "Settings", "Restart", "Power off"};
 static const int BTN_ICON[NBTN] = {I_GAMES, I_STAR, I_CLOCK, I_CORES, I_SETTINGS, I_RESTART, I_POWER};
@@ -1575,7 +1575,7 @@ __attribute__((unused)) static void hist_add(int s, const char *rom)   /* a game
 
 static void set_row(int i, struct row *r)
 {
-    snprintf(r->label, sizeof r->label, i == 0 ? "General" : i == 1 ? "Controller" : "Customizability");
+    snprintf(r->label, sizeof r->label, i == 0 ? "General" : i == 1 ? "Controller" : i == 2 ? "Customizability" : "Connectivity");
     r->kind = RK_CHEV;
 }
 static void ctl_row(int i, struct row *r)
@@ -1660,6 +1660,335 @@ static void hist_row(int i, struct row *r)
     recent_row(&hist[i], r);
     r->kind = fav_find(hist[i].sys, hist[i].rom) >= 0 ? RK_STAR : RK_PLAIN;
 }
+
+/* ---- Wi-Fi (Settings > Connectivity) ----
+ * The tools (wpa_supplicant, wpa_cli, dhcpcd, curl, unzip) live in the payload that /init unpacks into RAM, so they
+ * are started through fork/exec. The saved network is <SHARE>/config/wifi.conf ("enabled=1", "ssid=", "psk="). */
+static void draw_msg(const char *s);
+static void present(int full);
+static long now_ms(void);
+static int payload_load(void);
+
+struct ap { char ssid[64]; int sig, secured; };
+static struct ap aps[32];
+static int ap_n, ap_sel, ap_top, conn_sel, conn_top;
+static int wifi_on;                                       /* wpa_supplicant + dhcpcd are running */
+static char wifi_if[24], wifi_ssid[64], wifi_ip[40];      /* interface, current network, current IPv4 ("" = not connected) */
+static char saved_ssid[64], saved_psk[72];
+static int wifi_enabled;                                  /* saved switch position */
+static const char *wifi_cfg_dir = SHARE_MNT "/config";    /* test hooks */
+static const char *net_dir = "/sys/class/net";
+#define WPA_CONF "/tmp/wpa.conf"
+#define WPA_CTRL "/tmp/wpa"
+#define CA_FILE "/etc/ssl/certs/ca-certificates.crt"
+
+/* run argv[0] with a timeout; out != NULL captures stdout (not for daemons: they keep the pipe open), -1 = could not run / timed out */
+static int run_cmd(const char *const argv[], char *out, size_t cap, int tmo_s)
+{
+    int pf[2] = {-1, -1};
+    if (out && pipe(pf)) return -1;
+    pid_t pid = fork();
+    if (pid < 0) { if (out) { close(pf[0]); close(pf[1]); } return -1; }
+    if (!pid) {
+        int nul = open("/dev/null", O_RDWR);
+        if (out) { dup2(pf[1], 1); close(pf[0]); close(pf[1]); } else if (nul >= 0) dup2(nul, 1);
+        if (nul >= 0) { dup2(nul, 2); dup2(nul, 0); }
+        execv(argv[0], (char *const *)argv);
+        _exit(127);
+    }
+    size_t n = 0;
+    long t0 = now_ms();
+    int st = 0, done = 0;
+    if (out) close(pf[1]);
+    while (!done) {
+        if (out) {
+            struct pollfd pl = {pf[0], POLLIN, 0};
+            if (poll(&pl, 1, 200) > 0) {
+                char b[512];
+                ssize_t k = read(pf[0], b, sizeof b);
+                if (k <= 0) { if (waitpid(pid, &st, 0) == pid) done = 1; break; }
+                if (n + 1 < cap) { size_t c = (size_t)k < cap - 1 - n ? (size_t)k : cap - 1 - n; memcpy(out + n, b, c); n += c; }
+            }
+        } else {
+            if (waitpid(pid, &st, WNOHANG) == pid) { done = 1; break; }
+            usleep(100000);
+        }
+        if (now_ms() - t0 > tmo_s * 1000L) { kill(pid, SIGKILL); waitpid(pid, &st, 0); if (out) { out[n] = 0; close(pf[0]); } return -1; }
+    }
+    if (out) { out[n] = 0; close(pf[0]); }
+    if (!done) waitpid(pid, &st, 0);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+static int wifi_find_if(void)                             /* first interface with a wireless/ directory */
+{
+    DIR *d = opendir(net_dir);
+    struct dirent *e;
+    wifi_if[0] = 0;
+    while (d && (e = readdir(d))) {
+        char p[300];
+        if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof wifi_if) continue;
+        snprintf(p, sizeof p, "%s/%s/wireless", net_dir, e->d_name);
+        if (!access(p, F_OK)) { snprintf(wifi_if, sizeof wifi_if, "%.20s", e->d_name); break; }
+    }
+    if (d) closedir(d);
+    return wifi_if[0] ? 0 : -1;
+}
+
+static int wifi_text_ok(const char *t, size_t min, size_t max)   /* no quote, backslash or control char (it goes into a config file) */
+{
+    size_t n = strlen(t);
+    if (n < min || n > max) return 0;
+    for (; *t; t++) if (*t == '"' || *t == '\\' || (unsigned char)*t < 32) return 0;
+    return 1;
+}
+
+/* wpa_supplicant.conf for one network (psk "" = open network); -1 if the values cannot be written safely */
+static int wifi_make_conf(const char *ssid, const char *psk, char *out, size_t cap)
+{
+    int n = snprintf(out, cap, "ctrl_interface=" WPA_CTRL "\nupdate_config=0\n");
+    if (!ssid || !ssid[0]) return 0 <= n && (size_t)n < cap ? 0 : -1;     /* no network saved: just the control socket */
+    if (!wifi_text_ok(ssid, 1, 32) || (psk[0] && !wifi_text_ok(psk, 8, 63))) return -1;
+    if (psk[0]) n += snprintf(out + n, cap - (size_t)n, "network={\n\tssid=\"%s\"\n\tpsk=\"%s\"\n\tkey_mgmt=WPA-PSK SAE\n\tieee80211w=1\n}\n", ssid, psk);
+    else n += snprintf(out + n, cap - (size_t)n, "network={\n\tssid=\"%s\"\n\tkey_mgmt=NONE\n}\n", ssid);
+    return (size_t)n < cap ? 0 : -1;
+}
+
+static void wifi_cfg_load(void)
+{
+    char path[200], line[200];
+    snprintf(path, sizeof path, "%s/wifi.conf", wifi_cfg_dir);
+    wifi_enabled = 0; saved_ssid[0] = saved_psk[0] = 0;
+    FILE *f = fopen(path, "r");
+    while (f && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strncmp(line, "enabled=", 8)) wifi_enabled = line[8] == '1';
+        else if (!strncmp(line, "ssid=", 5) && strlen(line + 5) < sizeof saved_ssid) strcpy(saved_ssid, line + 5);
+        else if (!strncmp(line, "psk=", 4) && strlen(line + 4) < sizeof saved_psk) strcpy(saved_psk, line + 4);
+    }
+    if (f) fclose(f);
+}
+static int wifi_cfg_save(void)
+{
+    char path[200];
+    snprintf(path, sizeof path, "%s/wifi.conf", wifi_cfg_dir);
+    mkdir(wifi_cfg_dir, 0777);
+    FILE *f = fopen(path, "w");
+    if (!f) return -1;
+    fchmod(fileno(f), 0600);
+    fprintf(f, "enabled=%d\nssid=%s\npsk=%s\n", wifi_enabled, saved_ssid, saved_psk);
+    return fclose(f);
+}
+
+static int wifi_write_wpa_conf(void)                      /* /tmp/wpa.conf from the saved network */
+{
+    char c[512];
+    if (wifi_make_conf(saved_ssid, saved_psk, c, sizeof c)) wifi_make_conf("", "", c, sizeof c);
+    FILE *f = fopen(WPA_CONF, "w");
+    if (!f) return -1;
+    fchmod(fileno(f), 0600);
+    fputs(c, f);
+    return fclose(f);
+}
+
+/* "wpa_cli scan_results": header, then bssid<TAB>freq<TAB>signal<TAB>flags<TAB>ssid; one entry per SSID, strongest first */
+static int wifi_parse_scan(const char *txt, struct ap *out, int max)
+{
+    int n = 0;
+    char line[512];
+    const char *p = txt;
+    while (*p) {
+        size_t l = strcspn(p, "\n");
+        snprintf(line, sizeof line, "%.*s", (int)(l < sizeof line - 1 ? l : sizeof line - 1), p);
+        p += l + (p[l] ? 1 : 0);
+        char *f[5];
+        int nf = 0;
+        for (char *q = line; nf < 5; ) { f[nf++] = q; q = strchr(q, '\t'); if (!q) break; *q++ = 0; }
+        if (nf < 5 || !f[4][0] || strchr(f[4], '\\')) continue;     /* header, hidden SSID ("\x00...") */
+        if (strlen(f[4]) >= sizeof out[0].ssid) continue;
+        int sig = atoi(f[2]), secured = strstr(f[3], "WPA") || strstr(f[3], "WEP") || strstr(f[3], "SAE");
+        int k = 0;
+        for (; k < n; k++) if (!strcmp(out[k].ssid, f[4])) break;
+        if (k == n) { if (n == max) continue; n++; snprintf(out[k].ssid, sizeof out[k].ssid, "%s", f[4]); out[k].sig = -999; }
+        if (sig > out[k].sig) { out[k].sig = sig; out[k].secured = secured; }
+    }
+    for (int i = 1; i < n; i++)                                      /* insertion sort, strongest first */
+        for (int j = i; j > 0 && out[j].sig > out[j - 1].sig; j--) { struct ap t = out[j]; out[j] = out[j - 1]; out[j - 1] = t; }
+    return n;
+}
+
+/* "wpa_cli status" -> wifi_ssid / wifi_ip; 1 = associated and has an address */
+static int wifi_parse_status(const char *txt)
+{
+    int ok = 0;
+    wifi_ssid[0] = wifi_ip[0] = 0;
+    for (const char *p = txt; *p; ) {
+        size_t l = strcspn(p, "\n");
+        if (!strncmp(p, "wpa_state=COMPLETED", 19)) ok = 1;
+        else if (!strncmp(p, "ssid=", 5) && l - 5 < sizeof wifi_ssid) snprintf(wifi_ssid, sizeof wifi_ssid, "%.*s", (int)(l - 5), p + 5);
+        else if (!strncmp(p, "ip_address=", 11) && l - 11 < sizeof wifi_ip) snprintf(wifi_ip, sizeof wifi_ip, "%.*s", (int)(l - 11), p + 11);
+        p += l + (p[l] ? 1 : 0);
+    }
+    if (!ok) wifi_ssid[0] = wifi_ip[0] = 0;
+    return ok && wifi_ip[0];
+}
+
+static int wifi_status(void)                              /* asks the running supplicant */
+{
+    char o[1024];
+    if (!wifi_on) { wifi_ssid[0] = wifi_ip[0] = 0; return 0; }
+    const char *const a[] = {"/bin/wpa_cli", "-p", WPA_CTRL, "-i", wifi_if, "status", NULL};
+    if (run_cmd(a, o, sizeof o, 5) != 0) { wifi_ssid[0] = wifi_ip[0] = 0; return 0; }
+    return wifi_parse_status(o);
+}
+
+static int wifi_start(void)                               /* 0 = running; -1 = status_msg says why */
+{
+    if (wifi_on) return 0;
+    if (payload_load() < 0) return -1;
+    if (wifi_find_if()) { snprintf(status_msg, sizeof status_msg, "No Wi-Fi adapter found"); return -1; }
+    mkdir(WPA_CTRL, 0700); mkdir("/var", 0755); mkdir("/var/run", 0755); mkdir("/var/db", 0755); mkdir("/etc", 0755);
+    wifi_write_wpa_conf();
+    const char *const sup[] = {"/bin/wpa_supplicant", "-B", "-i", wifi_if, "-c", WPA_CONF, NULL};
+    if (run_cmd(sup, NULL, 0, 15) != 0) { snprintf(status_msg, sizeof status_msg, "Could not start wpa_supplicant"); return -1; }
+    const char *const dh[] = {"/bin/dhcpcd", "-4", "-b", "-q", wifi_if, NULL};
+    run_cmd(dh, NULL, 0, 15);
+    wifi_on = 1;
+    wifi_enabled = 1;
+    wifi_cfg_save();
+    return 0;
+}
+static void wifi_stop(void)
+{
+    if (wifi_on) {
+        const char *const dh[] = {"/bin/dhcpcd", "-k", wifi_if, NULL};
+        const char *const wc[] = {"/bin/wpa_cli", "-p", WPA_CTRL, "-i", wifi_if, "terminate", NULL};
+        run_cmd(dh, NULL, 0, 10);
+        run_cmd(wc, NULL, 0, 5);
+    }
+    wifi_on = 0; wifi_enabled = 0;
+    wifi_ssid[0] = wifi_ip[0] = 0;
+    wifi_cfg_save();
+}
+static void wifi_resume(void)                             /* Wi-Fi was left on: bring it back the first time it is needed */
+{
+    static int tried;
+    if (tried || wifi_on) return;
+    tried = 1;
+    wifi_cfg_load();
+    if (wifi_enabled) wifi_start();
+}
+
+static int wifi_scan(void)                                /* fills aps[]; -1 = status_msg says why */
+{
+    char o[8192];
+    const char *const sc[] = {"/bin/wpa_cli", "-p", WPA_CTRL, "-i", wifi_if, "scan", NULL};
+    const char *const rs[] = {"/bin/wpa_cli", "-p", WPA_CTRL, "-i", wifi_if, "scan_results", NULL};
+    ap_n = 0; ap_sel = ap_top = 0;
+    if (run_cmd(sc, NULL, 0, 5) != 0) { snprintf(status_msg, sizeof status_msg, "Wi-Fi scan failed"); return -1; }
+    sleep(4);
+    if (run_cmd(rs, o, sizeof o, 5) != 0) { snprintf(status_msg, sizeof status_msg, "Wi-Fi scan failed"); return -1; }
+    ap_n = wifi_parse_scan(o, aps, (int)(sizeof aps / sizeof aps[0]));
+    if (!ap_n) snprintf(status_msg, sizeof status_msg, "No networks found");
+    return 0;
+}
+
+static int wifi_connect(const char *ssid, const char *psk)   /* saves the network, reconfigures, waits for an address */
+{
+    char c[512];
+    if (wifi_make_conf(ssid, psk, c, sizeof c)) { snprintf(status_msg, sizeof status_msg, "Password must be 8-63 characters"); return -1; }
+    snprintf(saved_ssid, sizeof saved_ssid, "%s", ssid);
+    snprintf(saved_psk, sizeof saved_psk, "%s", psk);
+    wifi_cfg_save();
+    wifi_write_wpa_conf();
+    const char *const rc[] = {"/bin/wpa_cli", "-p", WPA_CTRL, "-i", wifi_if, "reconfigure", NULL};
+    run_cmd(rc, NULL, 0, 5);
+    for (int i = 0; i < 30; i++) {
+        sleep(1);
+        if (wifi_status()) { snprintf(status_msg, sizeof status_msg, "Connected to %.32s", wifi_ssid); return 0; }
+    }
+    snprintf(status_msg, sizeof status_msg, psk[0] ? "Could not connect: check the password" : "Could not connect");
+    return -1;
+}
+static void wifi_forget(void)
+{
+    saved_ssid[0] = saved_psk[0] = 0;
+    wifi_cfg_save();
+    wifi_write_wpa_conf();
+    if (wifi_on) {
+        const char *const rc[] = {"/bin/wpa_cli", "-p", WPA_CTRL, "-i", wifi_if, "reconfigure", NULL};
+        const char *const dc[] = {"/bin/wpa_cli", "-p", WPA_CTRL, "-i", wifi_if, "disconnect", NULL};
+        run_cmd(rc, NULL, 0, 5); run_cmd(dc, NULL, 0, 5);
+    }
+    wifi_ssid[0] = wifi_ip[0] = 0;
+    snprintf(status_msg, sizeof status_msg, "Network forgotten");
+}
+static int wifi_online(void)                              /* connected with an address; also makes DNS work */
+{
+    if (!wifi_status()) return 0;
+    FILE *f = fopen("/etc/resolv.conf", "r");
+    int have = 0;
+    char l[120];
+    while (f && fgets(l, sizeof l, f)) have |= !strncmp(l, "nameserver", 10);
+    if (f) fclose(f);
+    if (!have && (f = fopen("/etc/resolv.conf", "w"))) { fputs("nameserver 1.1.1.1\nnameserver 8.8.8.8\n", f); fclose(f); }
+    return 1;
+}
+
+/* ---- on-screen keyboard for the Wi-Fi password ---- */
+static const char *const KB_PAGE[3][4] = {
+    {"1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm._@"},
+    {"1234567890", "QWERTYUIOP", "ASDFGHJKL-", "ZXCVBNM._@"},
+    {"!@#$%^&*()", "~`-_=+[]{}", ";:',.<>/?|", "-_+=~`^()?!"},
+};
+static const char *const KB_ACT[5] = {"Aa 12 #+", "Space", "Del", "OK", "Cancel"};
+static char kb_buf[64], kb_ssid[64];
+static int kb_page, kb_r, kb_c;
+static void kb_reset(const char *ssid) { snprintf(kb_ssid, sizeof kb_ssid, "%s", ssid); kb_buf[0] = 0; kb_page = kb_r = kb_c = 0; }
+static void kb_del(void) { size_t n = strlen(kb_buf); if (n) kb_buf[n - 1] = 0; }
+static void kb_add(char ch) { size_t n = strlen(kb_buf); if (n < 63) { kb_buf[n] = ch; kb_buf[n + 1] = 0; } }
+static int kb_press(void)                                 /* 0 = typing continues, 1 = OK, 2 = cancel */
+{
+    if (kb_r < 4) { kb_add(KB_PAGE[kb_page][kb_r][kb_c]); return 0; }
+    switch (kb_c / 2) {
+    case 0: kb_page = (kb_page + 1) % 3; return 0;
+    case 1: kb_add(' '); return 0;
+    case 2: kb_del(); return 0;
+    case 3: return 1;
+    }
+    return 2;
+}
+static void kb_move(int k)
+{
+    if (k == K_LEFT) kb_c = (kb_c + 9) % 10;
+    else if (k == K_RIGHT) kb_c = (kb_c + 1) % 10;
+    else if (k == K_UP) kb_r = (kb_r + 4) % 5;
+    else if (k == K_DOWN) kb_r = (kb_r + 1) % 5;
+    if (kb_r == 4 && (k == K_LEFT || k == K_RIGHT)) kb_c = k == K_RIGHT ? (kb_c / 2 * 2 + 2) % 10 : (kb_c / 2 * 2 + 8) % 10;   /* action keys span two columns */
+}
+
+static void conn_row(int i, struct row *r)
+{
+    if (i == 0) {
+        snprintf(r->label, sizeof r->label, "Wi-Fi");
+        r->kind = RK_SWITCH;
+        r->on = wifi_on;
+    } else if (i == 1) {
+        snprintf(r->label, sizeof r->label, "Network");
+        snprintf(r->value, sizeof r->value, "%.40s", !wifi_on ? "Off" : wifi_ip[0] ? wifi_ssid : saved_ssid[0] ? "Not connected" : "Choose");
+        r->kind = RK_CHEV;
+    } else {
+        snprintf(r->label, sizeof r->label, "Forget network");
+        snprintf(r->value, sizeof r->value, "%.40s", saved_ssid);
+    }
+}
+static void ap_row(int i, struct row *r)
+{
+    snprintf(r->label, sizeof r->label, "%s", aps[i].ssid);
+    snprintf(r->value, sizeof r->value, "%s", wifi_ip[0] && !strcmp(aps[i].ssid, wifi_ssid) ? "Connected" :
+             !strcmp(aps[i].ssid, saved_ssid) ? "Saved" : aps[i].secured ? "Secured" : "Open");
+}
+#define NCONN 3
 
 /* ---- Core Installer ----
  * RG OS ships no emulator cores. A core is a prebuilt aarch64 libretro .so; the Core Installer copies the ones the
@@ -1748,11 +2077,58 @@ static int core_remove(int i)
     snprintf(status_msg, sizeof status_msg, "Removed %s", CORES[i].name);
     return 0;
 }
+
+/* Downloads <base><core>_libretro.so.zip over Wi-Fi into cores/install/ (base: first line of <SHARE>/config/cores.url,
+ * default below) and unpacks it; core_install() then validates and installs it. */
+#define CORE_URL_DEFAULT "https://buildbot.libretro.com/nightly/linux/aarch64/latest/"
+static void core_base_url(char *out, size_t cap)
+{
+    char path[200];
+    snprintf(path, sizeof path, "%s/cores.url", wifi_cfg_dir);
+    snprintf(out, cap, "%s", CORE_URL_DEFAULT);
+    FILE *f = fopen(path, "r");
+    if (f) {
+        char l[300];
+        if (fgets(l, sizeof l, f)) {
+            l[strcspn(l, "\r\n \t")] = 0;
+            if (!strncmp(l, "https://", 8) || !strncmp(l, "http://", 7)) snprintf(out, cap, "%s", l);
+        }
+        fclose(f);
+    }
+    size_t n = strlen(out);
+    if (n && out[n - 1] != '/' && n + 1 < cap) strcat(out, "/");
+}
+static void core_make_dirs(void);
+static int core_download(int i)
+{
+    char base[320], url[420], zip[220], dir[200];
+    if (!wifi_online()) { snprintf(status_msg, sizeof status_msg, "Not online: connect in Settings > Connectivity"); return -1; }
+    core_make_dirs();
+    core_base_url(base, sizeof base);
+    snprintf(url, sizeof url, "%s%s.zip", base, CORES[i].file);
+    snprintf(zip, sizeof zip, "%s/install/%s.zip", cores_dir, CORES[i].file);
+    snprintf(dir, sizeof dir, "%s/install", cores_dir);
+    const char *const cu[] = {"/bin/curl", "-fsSL", "--retry", "2", "--connect-timeout", "20", "--cacert", CA_FILE, "-o", zip, url, NULL};
+    int r = run_cmd(cu, NULL, 0, 900);
+    if (r != 0) {
+        unlink(zip);
+        snprintf(status_msg, sizeof status_msg, r == 60 ? "Certificate error: is the clock right?" : r == 22 ? "Not found on the server" : "Download failed");
+        return -1;
+    }
+    const char *const uz[] = {"/bin/unzip", "-o", "-qq", zip, "-d", dir, NULL};
+    r = run_cmd(uz, NULL, 0, 120);
+    unlink(zip);
+    if (r != 0) { snprintf(status_msg, sizeof status_msg, "Could not unpack %s", CORES[i].file); return -1; }
+    return core_install(i);
+}
 static void cores_install_all(void)                       /* every core that has a usable package and is not installed yet */
 {
     int done = 0, failed = 0;
     for (int i = 0; i < NCORES; i++)
-        if (!core_installed(i) && core_pkg_state(i) == CS_READY) { if (core_install(i) == 0) done++; else failed++; }
+        if (!core_installed(i)) {
+            if (core_pkg_state(i) == CS_READY ? core_install(i) == 0 : wifi_on && core_download(i) == 0) done++;
+            else if (core_pkg_state(i) == CS_READY || wifi_on) failed++;
+        }
     snprintf(status_msg, sizeof status_msg, failed ? "Installed %d, %d failed" : done ? "Installed %d cores" : "Nothing new to install", done, failed);
 }
 static void core_make_dirs(void)
@@ -1765,13 +2141,13 @@ static void core_make_dirs(void)
 static int core_for_row(int i) { return i - 1; }          /* row 0 = "Install all", rows 1.. = CORES[] */
 static void cores_row(int i, struct row *r)
 {
-    if (i == 0) { snprintf(r->label, sizeof r->label, "Install all available"); r->kind = RK_CHEV; return; }
+    if (i == 0) { snprintf(r->label, sizeof r->label, "Install all (download missing)"); r->kind = RK_CHEV; return; }
     int c = core_for_row(i);
     snprintf(r->label, sizeof r->label, "%s", CORES[c].name);
     snprintf(r->value, sizeof r->value, "%s", core_installed(c) ? "Installed" : core_pkg_state(c) == CS_READY ? "Ready" :
-             core_pkg_state(c) == CS_BAD ? "Bad file" : "Not installed");
+             core_pkg_state(c) == CS_BAD ? "Bad file" : wifi_ip[0] ? "Download" : "Not installed");
 }
-#define NSET 3
+#define NSET 4
 #define NCUST 2
 #define NHL (NBTN + 2)
 #define NGEN 3
@@ -1779,7 +2155,7 @@ static void cores_row(int i, struct row *r)
 
 /* how deep a screen is: moving to a deeper one slides in from the right, back to a shallower one from the left */
 static const int SC_DEPTH[] = {[SC_HOME] = 0, [SC_GAMES] = 1, [SC_SETTINGS] = 1, [SC_ROMS] = 2, [SC_SPLASH] = 0,
-                               [SC_GENERAL] = 2, [SC_TZ] = 3, [SC_FAV] = 1, [SC_HIST] = 1, [SC_CONTROLLER] = 2, [SC_CUSTOM] = 2, [SC_HOMELAYOUT] = 3, [SC_CORES] = 1};
+                               [SC_GENERAL] = 2, [SC_TZ] = 3, [SC_FAV] = 1, [SC_HIST] = 1, [SC_CONTROLLER] = 2, [SC_CUSTOM] = 2, [SC_HOMELAYOUT] = 3, [SC_CORES] = 1, [SC_CONN] = 2, [SC_WIFI] = 3, [SC_PASS] = 4};
 
 __attribute__((unused)) static void ui_enter(int from, int to)                  /* a different screen is about to be drawn */
 {
@@ -1801,8 +2177,49 @@ static void draw_screen(int screen, int sel)
         draw_diag();
         return;
     }
+    if (screen == SC_CONN) {
+        draw_list(screen, "Connectivity", NCONN, conn_sel, &conn_top, conn_row, "Nothing here yet", "A=Select,B=Back");
+        draw_diag();
+        return;
+    }
+    if (screen == SC_WIFI) {
+        draw_list(screen, "Wi-Fi networks", ap_n, ap_sel, &ap_top, ap_row, "No networks found", "A=Connect,X=Rescan,B=Back");
+        draw_diag();
+        return;
+    }
+    if (screen == SC_PASS) {
+        int ty = LH * 125 / 1000;
+        char t[120];
+        snprintf(t, sizeof t, "Password for %s", kb_ssid);
+        fit_text(t, sizeof t, FT_TITLE, LW * 90 / 100);
+        ftext_c(FT_TITLE, LW / 2, ty, t, C_TITLE, bg_at(ty));
+        int fw = LW * 70 / 100, fx = (LW - fw) / 2, fh = LH * 8 / 100, fy = LH * 21 / 100;
+        rrect(fx, fy, fw, fh, fh / 4, C_CARD, bg_at(fy + fh / 2));
+        char shown[72];
+        snprintf(shown, sizeof shown, "%s_", kb_buf);
+        if (ftext_w(FT_BODY, shown) > fw - fh) snprintf(shown, sizeof shown, "...%s_", kb_buf + strlen(kb_buf) - 20);
+        ftext_l(FT_BODY, fx + fh / 2, fy + fh / 2, shown, C_BTN_FG, C_CARD);
+        int cw = fw / 10, ch = LH * 9 / 100, gx = (LW - cw * 10) / 2, gy = LH * 33 / 100, g = 4;
+        for (int r = 0; r < 5; r++)
+            for (int c = 0; c < 10; c++) {
+                int act = r == 4, span = act ? 2 : 1;
+                if (act && (c & 1)) continue;
+                int on = kb_r == r && (act ? kb_c / 2 == c / 2 : kb_c == c);
+                int x = gx + c * cw, y = gy + r * (ch + g);
+                rgb bgc = bg_at(y + ch / 2), fill = on ? C_SEL : C_CARD, fg = on ? C_SEL_FG : C_BTN_FG;
+                char lab[12];
+                if (act) snprintf(lab, sizeof lab, "%s", KB_ACT[c / 2]);
+                else snprintf(lab, sizeof lab, "%c", KB_PAGE[kb_page][r][c]);
+                rrect(x + g / 2, y, cw * span - g, ch, ch / 5, fill, bgc);
+                ftext_c(FT_BODY, x + cw * span / 2, y + ch / 2, lab, fg, fill);
+            }
+        char hint[] = "A=Type  B=Delete  X=Next layout";
+        ftext_c(FT_SMALL, LW / 2, LH * 93 / 100, hint, C_DIM, bg_at(LH * 93 / 100));
+        if (status_msg[0]) draw_toast(STATUS_CY, status_msg);
+        return;
+    }
     if (screen == SC_CORES) {
-        draw_list(screen, "Core Installer", NCORES + 1, cores_sel, &cores_top, cores_row, "No cores", "A=Install,X=Remove,B=Back");
+        draw_list(screen, "Core Installer", NCORES + 1, cores_sel, &cores_top, cores_row, "No cores", "A=Install/Download,X=Remove,B=Back");
         draw_diag();
         return;
     }
@@ -2209,6 +2626,8 @@ static void qfx_render(long ms)
 }
 
 #ifdef RGOS_SELFTEST
+static long now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000L + t.tv_nsec / 1000000L; }
+static int payload_load(void) { return -1; }   /* host test: no payload */
 /* host test:  ./rgos_self [rot] [screen] [sel] > out.ppm     (screenshot)
  *             RGOS_BENCH=1 ./rgos_self [rot]                 (draw time per frame)
  *             ./rgos_self input                              (parser checks) */
@@ -2272,6 +2691,71 @@ static int run_input_tests(void)
 }
 
 /* favorites / history logic against a scratch directory (projects/RGOS/tests/run.sh passes one) */
+static int run_wifi_tests(const char *dir)
+{
+    int bad = 0;
+    char c[512];
+    static const char scan[] = "bssid / frequency / signal level / flags / ssid\n"
+        "aa:bb:cc:00:00:01\t2412\t-60\t[WPA2-PSK-CCMP][ESS]\tHome\n"
+        "aa:bb:cc:00:00:02\t5180\t-40\t[WPA2-PSK-CCMP][ESS]\tHome\n"
+        "aa:bb:cc:00:00:03\t2437\t-70\t[ESS]\tCafe\n"
+        "aa:bb:cc:00:00:04\t2437\t-30\t[WPA2-PSK-CCMP][ESS]\t\\x00\\x00\n"
+        "aa:bb:cc:00:00:05\t2462\t-50\t[SAE-CCMP][ESS]\tNeighbour\n";
+    struct ap a[8];
+    int n = wifi_parse_scan(scan, a, 8);
+    bad += check(n == 3, "scan: duplicates merged, hidden SSID dropped");
+    bad += check(!strcmp(a[0].ssid, "Home") && a[0].sig == -40 && a[0].secured, "scan: strongest first, strongest signal kept");
+    bad += check(!strcmp(a[1].ssid, "Neighbour") && a[1].secured && !strcmp(a[2].ssid, "Cafe") && !a[2].secured, "scan: security detected (WPA/SAE vs open)");
+    bad += check(wifi_parse_status("bssid=aa\nssid=Home\nip_address=192.168.1.20\nwpa_state=COMPLETED\n") == 1 && !strcmp(wifi_ssid, "Home") && !strcmp(wifi_ip, "192.168.1.20"), "status: connected with an address");
+    bad += check(wifi_parse_status("wpa_state=SCANNING\n") == 0 && !wifi_ip[0], "status: not connected");
+    bad += check(wifi_parse_status("ssid=Home\nwpa_state=COMPLETED\n") == 0, "status: associated without an address is not online");
+    bad += check(wifi_make_conf("Home", "secretpass", c, sizeof c) == 0 && strstr(c, "psk=\"secretpass\"") && strstr(c, "ssid=\"Home\""), "conf: WPA network");
+    bad += check(wifi_make_conf("Cafe", "", c, sizeof c) == 0 && strstr(c, "key_mgmt=NONE") && !strstr(c, "psk"), "conf: open network");
+    bad += check(wifi_make_conf("", "", c, sizeof c) == 0 && !strstr(c, "network="), "conf: no network, control socket only");
+    bad += check(wifi_make_conf("Home", "short", c, sizeof c) < 0 && wifi_make_conf("Home", "bad\"quote1", c, sizeof c) < 0 && wifi_make_conf("Ho\nme", "", c, sizeof c) < 0, "conf: bad password / quote / newline refused");
+    wifi_cfg_dir = dir;
+    mkdir(dir, 0777);
+    snprintf(saved_ssid, sizeof saved_ssid, "Home"); snprintf(saved_psk, sizeof saved_psk, "secretpass"); wifi_enabled = 1;
+    bad += check(wifi_cfg_save() == 0, "config saved");
+    saved_ssid[0] = saved_psk[0] = 0; wifi_enabled = 0;
+    wifi_cfg_load();
+    bad += check(wifi_enabled && !strcmp(saved_ssid, "Home") && !strcmp(saved_psk, "secretpass"), "config round trip");
+    char p[300]; struct stat st;
+    snprintf(p, sizeof p, "%s/wifi.conf", dir);
+    bad += check(!stat(p, &st) && (st.st_mode & 077) == 0, "config is private (0600)");
+    snprintf(p, sizeof p, "%s/net/wlan0/wireless", dir);
+    char q[300]; snprintf(q, sizeof q, "%s/net", dir); mkdir(q, 0777); snprintf(q, sizeof q, "%s/net/eth0", dir); mkdir(q, 0777);
+    snprintf(q, sizeof q, "%s/net/wlan0", dir); mkdir(q, 0777); mkdir(p, 0777);
+    char nd[300]; snprintf(nd, sizeof nd, "%s/net", dir); net_dir = nd;
+    bad += check(wifi_find_if() == 0 && !strcmp(wifi_if, "wlan0"), "adapter: first wireless interface found");
+    char o[64];
+    const char *const ec[] = {"/bin/echo", "hi", NULL};
+    bad += check(run_cmd(ec, o, sizeof o, 5) == 0 && !strncmp(o, "hi", 2), "run_cmd: captures output");
+    const char *const sl[] = {"/bin/sleep", "5", NULL};
+    long t0 = now_ms();
+    bad += check(run_cmd(sl, NULL, 0, 1) == -1 && now_ms() - t0 < 3000, "run_cmd: timeout kills the child");
+    char u[320];
+    core_base_url(u, sizeof u);
+    bad += check(!strcmp(u, CORE_URL_DEFAULT), "download: default base URL");
+    snprintf(p, sizeof p, "%s/cores.url", dir);
+    FILE *f = fopen(p, "w"); fputs("https://example.org/arm64\n", f); fclose(f);
+    core_base_url(u, sizeof u);
+    bad += check(!strcmp(u, "https://example.org/arm64/"), "download: base URL from cores.url, slash added");
+    f = fopen(p, "w"); fputs("ftp://nope\n", f); fclose(f);
+    core_base_url(u, sizeof u);
+    bad += check(!strcmp(u, CORE_URL_DEFAULT), "download: non-http URL ignored");
+    wifi_on = 0; wifi_ip[0] = 0;
+    bad += check(core_download(0) < 0 && strstr(status_msg, "Not online"), "download: refused while offline");
+    kb_reset("x"); kb_r = 1; kb_c = 0; kb_press(); kb_page = 1; kb_r = 2; kb_c = 3; kb_press();
+    bad += check(!strcmp(kb_buf, "qF"), "keyboard: pages type lower and upper case");
+    kb_r = 4; kb_c = 3; kb_press();
+    bad += check(!strcmp(kb_buf, "qF "), "keyboard: space");
+    kb_c = 5; kb_press();
+    bad += check(!strcmp(kb_buf, "qF"), "keyboard: delete");
+    kb_c = 6; bad += check(kb_press() == 1, "keyboard: OK");
+    kb_c = 9; bad += check(kb_press() == 2, "keyboard: cancel");
+    return bad;
+}
 static int run_core_tests(const char *dir)
 {
     int bad = 0;
@@ -2363,6 +2847,7 @@ int main(int argc, char **argv)
     if (argc > 1 && !strcmp(argv[1], "input")) return run_input_tests() ? 1 : 0;
     if (argc > 2 && !strcmp(argv[1], "lists")) return run_list_tests(argv[2]) ? 1 : 0;
     if (argc > 2 && !strcmp(argv[1], "cores")) return run_core_tests(argv[2]) ? 1 : 0;
+    if (argc > 2 && !strcmp(argv[1], "wifi")) return run_wifi_tests(argv[2]) ? 1 : 0;
     int fxms = argc > 3 && argc > 2 && !strcmp(argv[2], "fx") ? atoi(argv[3]) : -1;   /* ./rgos_self <rot> fx <ms> */
     int rot = argc > 1 ? atoi(argv[1]) : 0;
     int screen = argc > 2 ? (fxms >= 0 ? SC_HOME : atoi(argv[2])) : SC_HOME, sel = argc > 3 && fxms < 0 ? atoi(argv[3]) : 0;
@@ -3901,7 +4386,7 @@ int main(void)
                         if (hb == HB_FAV) { fav_sel = fav_top = 0; screen = SC_FAV; }
                         else { hist_sel = hist_top = 0; screen = SC_HIST; }
                     }
-                    else if (hb == HB_CORES) { status_msg[0] = 0; share_try_mount(); if (share_mounted) core_make_dirs(); cores_sel = cores_top = 0; screen = SC_CORES; }
+                    else if (hb == HB_CORES) { status_msg[0] = 0; share_try_mount(); if (share_mounted) core_make_dirs(); wifi_resume(); wifi_status(); cores_sel = cores_top = 0; screen = SC_CORES; }
                     else if (hb == HB_SETTINGS) { status_msg[0] = 0; tz_sync(); screen = SC_SETTINGS; }
                     else {
                         int off = (hb == HB_POWER);
@@ -3963,13 +4448,54 @@ int main(void)
                     if (launch_entry(&e) == 0) break;
                 } else if (hist_n && k == K_FAV) fav_toggle(hist[hist_sel].sys, hist[hist_sel].rom);
                 else if (k == K_B) { status_msg[0] = 0; screen = SC_HOME; }
+            } else if (screen == SC_CONN) {
+                if (k == K_UP) conn_sel = (conn_sel + NCONN - 1) % NCONN;
+                else if (k == K_DOWN) conn_sel = (conn_sel + 1) % NCONN;
+                else if (k == K_B) { status_msg[0] = 0; screen = SC_SETTINGS; }
+                else if (k == K_A || ((k == K_LEFT || k == K_RIGHT) && conn_sel == 0)) {
+                    status_msg[0] = 0;
+                    if (conn_sel == 0) {
+                        if (!share_try_mount()) snprintf(status_msg, sizeof status_msg, "SHARE partition not mounted");
+                        else if (wifi_on) wifi_stop();
+                        else { draw_msg("Starting Wi-Fi..."); present(1); wifi_start(); }
+                    } else if (conn_sel == 1) {
+                        if (!wifi_on) snprintf(status_msg, sizeof status_msg, "Turn Wi-Fi on first");
+                        else { draw_msg("Scanning..."); present(1); if (wifi_scan() == 0 && ap_n) screen = SC_WIFI; }
+                    } else if (saved_ssid[0]) wifi_forget();
+                }
+            } else if (screen == SC_WIFI) {
+                if (ap_n && k == K_UP) ap_sel = (ap_sel + ap_n - 1) % ap_n;
+                else if (ap_n && k == K_DOWN) ap_sel = (ap_sel + 1) % ap_n;
+                else if (k == K_B) { status_msg[0] = 0; screen = SC_CONN; }
+                else if (k == K_FAV) { status_msg[0] = 0; draw_msg("Scanning..."); present(1); wifi_scan(); }
+                else if (ap_n && k == K_A) {
+                    struct ap a = aps[ap_sel];
+                    status_msg[0] = 0;
+                    if (!a.secured || (!strcmp(a.ssid, saved_ssid) && saved_psk[0])) {
+                        draw_msg("Connecting..."); present(1);
+                        wifi_connect(a.ssid, a.secured ? saved_psk : "");
+                        screen = SC_CONN;
+                    } else { kb_reset(a.ssid); screen = SC_PASS; }
+                }
+            } else if (screen == SC_PASS) {
+                if (k == K_FAV) kb_page = (kb_page + 1) % 3;
+                else if (k == K_B) kb_del();
+                else if (k == K_A) {
+                    int r = kb_press();
+                    if (r == 1) { draw_msg("Connecting..."); present(1); wifi_connect(kb_ssid, kb_buf); kb_buf[0] = 0; screen = SC_CONN; }
+                    else if (r == 2) { kb_buf[0] = 0; screen = SC_WIFI; }
+                } else kb_move(k);
             } else if (screen == SC_CORES) {
                 if (k == K_UP) cores_sel = (cores_sel + NCORES) % (NCORES + 1);
                 else if (k == K_DOWN) cores_sel = (cores_sel + 1) % (NCORES + 1);
                 else if (k == K_LEFT) cores_sel = cores_sel >= 10 ? cores_sel - 10 : 0;
                 else if (k == K_RIGHT) cores_sel = cores_sel + 10 <= NCORES ? cores_sel + 10 : NCORES;
                 else if (k == K_A && !share_mounted) snprintf(status_msg, sizeof status_msg, "SHARE partition not mounted");
-                else if (k == K_A) { status_msg[0] = 0; if (cores_sel == 0) cores_install_all(); else core_install(core_for_row(cores_sel)); }
+                else if (k == K_A) { status_msg[0] = 0; if (cores_sel == 0) cores_install_all(); else {
+                    int c = core_for_row(cores_sel);
+                    if (core_pkg_state(c) == CS_READY) core_install(c);
+                    else { draw_msg("Downloading..."); present(1); core_download(c); }
+                } }
                 else if (k == K_FAV && cores_sel > 0) { status_msg[0] = 0; core_remove(core_for_row(cores_sel)); }
                 else if (k == K_B) { status_msg[0] = 0; sel = home_pos(HB_CORES); screen = SC_HOME; }
             } else if (screen == SC_SETTINGS) {
@@ -3978,6 +4504,7 @@ int main(void)
                 else if (k == K_A && set_sel == 0) { status_msg[0] = 0; screen = SC_GENERAL; }
                 else if (k == K_A && set_sel == 1) { status_msg[0] = 0; screen = SC_CONTROLLER; }
                 else if (k == K_A && set_sel == 2) { status_msg[0] = 0; screen = SC_CUSTOM; }
+                else if (k == K_A && set_sel == 3) { status_msg[0] = 0; wifi_resume(); wifi_status(); conn_sel = conn_top = 0; screen = SC_CONN; }
                 else if (k == K_B) { sel = home_pos(HB_SETTINGS); screen = SC_HOME; }   /* back on the Settings button, wherever the layout put it */
             } else if (screen == SC_GENERAL) {
                 if (k == K_UP) gen_sel = (gen_sel + NGEN - 1) % NGEN;
