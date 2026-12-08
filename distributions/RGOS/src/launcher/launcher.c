@@ -1720,7 +1720,7 @@ static int run_cmd(const char *const argv[], char *out, size_t cap, int tmo_s)
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 
-static int wifi_find_if(void)                             /* first interface with a wireless/ directory */
+static int wifi_find_if(void)                             /* first wireless interface */
 {
     DIR *d = opendir(net_dir);
     struct dirent *e;
@@ -1728,8 +1728,13 @@ static int wifi_find_if(void)                             /* first interface wit
     while (d && (e = readdir(d))) {
         char p[300];
         if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof wifi_if) continue;
+        /* wireless/ only exists when the kernel has CFG80211_WEXT (or the driver is a wext one); every cfg80211
+         * driver has phy80211, and some out-of-tree drivers are only recognisable by their name */
         snprintf(p, sizeof p, "%s/%s/wireless", net_dir, e->d_name);
-        if (!access(p, F_OK)) { snprintf(wifi_if, sizeof wifi_if, "%.20s", e->d_name); break; }
+        int ok = !access(p, F_OK);
+        if (!ok) { snprintf(p, sizeof p, "%s/%s/phy80211", net_dir, e->d_name); ok = !access(p, F_OK); }
+        if (!ok) ok = !strncmp(e->d_name, "wlan", 4) || !strncmp(e->d_name, "wlp", 3);
+        if (ok) { snprintf(wifi_if, sizeof wifi_if, "%.20s", e->d_name); break; }
     }
     if (d) closedir(d);
     return wifi_if[0] ? 0 : -1;
@@ -1846,7 +1851,9 @@ static int wifi_start(void)                               /* 0 = running; -1 = s
 {
     if (wifi_on) return 0;
     if (payload_load() < 0) return -1;
-    if (wifi_find_if()) { snprintf(status_msg, sizeof status_msg, "No Wi-Fi adapter found"); return -1; }
+    /* the driver module may still be loading (/init loads them in the background) or probing: give it a moment */
+    for (int i = 0; i < 20 && wifi_find_if(); i++) usleep(500000);
+    if (wifi_find_if()) { snprintf(status_msg, sizeof status_msg, "No Wi-Fi driver loaded (see /tmp/modload.log)"); return -1; }
     mkdir(WPA_CTRL, 0700); mkdir("/var", 0755); mkdir("/var/run", 0755); mkdir("/var/db", 0755); mkdir("/etc", 0755);
     wifi_write_wpa_conf();
     const char *const sup[] = {"/bin/wpa_supplicant", "-B", "-i", wifi_if, "-c", WPA_CONF, NULL};
@@ -2728,6 +2735,10 @@ static int run_wifi_tests(const char *dir)
     snprintf(q, sizeof q, "%s/net/wlan0", dir); mkdir(q, 0777); mkdir(p, 0777);
     char nd[300]; snprintf(nd, sizeof nd, "%s/net", dir); net_dir = nd;
     bad += check(wifi_find_if() == 0 && !strcmp(wifi_if, "wlan0"), "adapter: first wireless interface found");
+    rmdir(p); snprintf(p, sizeof p, "%s/net/wlan0/phy80211", dir); mkdir(p, 0777);
+    bad += check(wifi_find_if() == 0 && !strcmp(wifi_if, "wlan0"), "adapter: cfg80211 interface (phy80211, no wireless/) found");
+    rmdir(p); rmdir(q);
+    bad += check(wifi_find_if() < 0, "adapter: only a wired interface -> none");
     char o[64];
     const char *const ec[] = {"/bin/echo", "hi", NULL};
     bad += check(run_cmd(ec, o, sizeof o, 5) == 0 && !strncmp(o, "hi", 2), "run_cmd: captures output");
