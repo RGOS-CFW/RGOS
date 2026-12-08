@@ -40,6 +40,9 @@ python3 projects/RGOS/tests/test_cores.py >/dev/null || rc=1
 echo "== kernel modules (KMODS_DIR) + compact layout =="
 python3 projects/RGOS/tests/test_kmods.py >/dev/null && echo ok || rc=1
 python3 projects/RGOS/tests/test_tsps_target.py || rc=1
+echo "== Smart Pro Wi-Fi driver (xradio) reaches the ramdisk =="
+python3 projects/RGOS/tests/test_tsp_wifi.py | tail -1 || rc=1
+python3 projects/RGOS/tests/test_tsp_wifi.py >/dev/null || rc=1
 python3 projects/RGOS/tests/test_rg34xxsp_target.py || rc=1
 exit $rc
 
