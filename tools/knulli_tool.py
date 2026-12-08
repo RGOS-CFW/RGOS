@@ -842,6 +842,18 @@ def cmd_kmods(a):
     if extra_names:
         order = extra_names + [n for n in order if n not in extra_names]
     os.makedirs(dest, exist_ok=True)
+    for d in a.extra_dir or []:                 # Wi-Fi/Bluetooth firmware blobs: the kernel looks in /lib/firmware
+        fw = os.path.join(d, "firmware")
+        if os.path.isdir(fw):
+            n = 0
+            for root, _, files in os.walk(fw, followlinks=True):
+                for fn in files:
+                    out = os.path.join(a.output, "lib", "firmware", os.path.relpath(os.path.join(root, fn), fw))
+                    os.makedirs(os.path.dirname(out), exist_ok=True)
+                    with open(os.path.join(root, fn), "rb") as src, open(out, "wb") as dst:
+                        dst.write(src.read())
+                    n += 1
+            print(f"firmware       : {fw}: {n} files -> /lib/firmware")
     for base, data in kos.items():
         with open(os.path.join(dest, base), "wb") as f:
             f.write(data)
