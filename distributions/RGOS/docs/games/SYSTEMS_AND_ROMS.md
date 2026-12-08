@@ -46,6 +46,7 @@ A system's core must be present in `cores/` (it is preinstalled on first launch)
 | PC Engine | `pce` | Beetle PCE Fast | .pce .cue .ccd .chd .iso .img .bin |
 | PICO-8 | `pico8` | FAKE-08 | .p8 .png |
 | PlayStation | `psx` | PCSX-ReARMed | .cue .chd .pbp .iso .bin .img .mdf .toc .cbn .ccd .m3u .exe |
+| Sega Dreamcast | `dreamcast` | Flycast | .gdi .cdi .chd .cue .m3u |
 
 The authoritative list is the `SYSTEMS[]` table in `launcher.c` in the rgos-frontend repo.
 
