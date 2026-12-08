@@ -26,7 +26,7 @@ command -v unsquashfs >/dev/null || { echo "need unsquashfs (apt install squashf
 # per-device default: the Smart Pro (A133) has the XR829 Wi-Fi chip; Knulli loads these three, in this order, on it
 if [[ -z "${KMODS_KEEP:-}" && "${DEVICE:-}" == trimui-smart-pro ]]; then
     KMODS_KEEP="xradio_mac_tsp.ko xradio_core_tsp.ko xradio_wlan_tsp.ko"
-    [[ -n "${FW_KEEP:-}" ]] || FW_KEEP="boot_xr829.bin fw_xr829.bin etf_xr829.bin"
+    [[ -n "${FW_KEEP:-}" ]] || FW_KEEP="boot_xr829.bin fw_xr829.bin etf_xr829.bin sdd_xr829.bin"   # the driver also opens sdd_xr829.bin: without it xradio_wlan init fails with ENOENT
 fi
 KMODS_KEEP="${KMODS_KEEP:-}"; FW_KEEP="${FW_KEEP:-}"
 t="$(mktemp -d)"; dev="$src"; loop=""
@@ -55,7 +55,7 @@ copy_firmware() {
     if [[ -n "$FW_KEEP" ]]; then
         for f in $FW_KEEP; do
             # shellcheck disable=SC2086
-            ( cd "$src" && for g in $f; do [[ -e "$g" ]] && cp -r --parents "$g" "$out/firmware/" || echo "warning: firmware $g not found" >&2; done )
+            ( cd "$src" && for g in $f; do [[ -e "$g" ]] && cp -rL --parents "$g" "$out/firmware/" || echo "warning: firmware $g not found" >&2; done )
         done
     elif [[ -n "${FW_ALL:-}" ]]; then cp -r "$src/." "$out/firmware/"
     else
