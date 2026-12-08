@@ -71,7 +71,7 @@ check(load[:3] == ["xradio_mac_tsp.ko", "xradio_core_tsp.ko", "xradio_wlan_tsp.k
 check(os.path.exists(f"{d}/rd/lib/firmware/fw_xr829.bin"), "firmware lands in the ramdisk's /lib/firmware")
 
 # --- launcher: retries the driver load, names the failing stage, writes logs/wifi.log ---
-l = read("distributions", "RGOS", "src", "launcher", "launcher.c")
+l = read("work", "rgos-frontend", "launcher.c")
 check("wifi_load_driver();" in l and "wifi_diag();" in l, "launcher retries the module load and writes diagnostics when there is no interface")
 check("SHARE_MNT \"/logs/wifi.log\"" in l and "SYS_delete_module" in l and "rfkill_unblock_wlan" in l, "wifi.log on SHARE; Knulli's reload + rfkill unblock sequence")
 check("FAILED %s: %s" in read("distributions", "RGOS", "src", "init", "init.c") and "last_err" in read("distributions", "RGOS", "src", "init", "init.c"), "/init's modload.log records why a module failed")

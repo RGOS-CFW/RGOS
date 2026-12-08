@@ -1,7 +1,7 @@
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[3]
-launcher = (root / 'distributions/RGOS/src/launcher/launcher.c').read_text()
+launcher = (root / 'work/rgos-frontend/launcher.c').read_text()
 build = (root / 'scripts/build.sh').read_text()
 config = (root / 'projects/RGOS/buildroot/Config.in').read_text()
 package = root / 'packages/emulators/rgos-geolith'

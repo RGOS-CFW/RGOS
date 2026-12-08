@@ -2,6 +2,7 @@
 # Host tests (no hardware, no Buildroot): launcher device profiles + the RetroArch fb driver.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
+bash scripts/fetch-frontend.sh work/rgos-frontend   # launcher tests run against the rgos-frontend repo
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 rc=0
 for prof in "" "-DRGOS_DEVICE_TSPS" "-DRGOS_DEVICE_RG35XXH" "-DRGOS_DEVICE_RG34XXSP"; do
@@ -13,7 +14,7 @@ echo "== launcher: evdev pad -> normalised RG OS pad (RG35XX H) =="
 gcc -w -DRGOS_DEVICE_RG35XXH -Idistributions/RGOS/src/common -o "$T/evpad" projects/RGOS/tests/test_evpad.c -lm
 "$T/evpad" | tail -3 || rc=1
 echo "== launcher: original input selftest =="
-gcc -DRGOS_SELFTEST -Wall -Idistributions/RGOS/src/common -o "$T/self" distributions/RGOS/src/launcher/launcher.c -lm 2>/dev/null
+gcc -DRGOS_SELFTEST -Wall -Idistributions/RGOS/src/common -o "$T/self" work/rgos-frontend/launcher.c -lm 2>/dev/null
 "$T/self" input >/dev/null && echo "ok" || rc=1
 echo "== launcher: quit effect (static + CRT switch-off) keeps the panel layout, all rotations =="
 for r in 0 90 180 270; do

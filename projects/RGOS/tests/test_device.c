@@ -4,7 +4,7 @@
  * launcher.c is included so its static functions can be called; its main() is renamed. */
 #define _GNU_SOURCE
 #define main launcher_main
-#include "../../../distributions/RGOS/src/launcher/launcher.c"
+#include "../../../work/rgos-frontend/launcher.c"
 #undef main
 
 static int bad;

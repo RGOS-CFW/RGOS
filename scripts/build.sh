@@ -72,6 +72,9 @@
 #                                   Needed on the Smart Pro S when its display driver is a module in Knulli's root fs, and
 #                                   on the Smart Pro for Wi-Fi (the XR829 driver xradio_*_tsp.ko is a module in Knulli's root fs):
 #                                   sudo DEVICE=trimui-smart-pro tools/grab_kmods.sh <knulli a133 .img> kmods
+#          FRONTEND_URL=...         rgos-frontend repo to clone (default https://github.com/RGOS-CFW/rgos-frontend.git)
+#          FRONTEND_REF=main        rgos-frontend branch/tag/commit to build
+#          FRONTEND_DIR=...         use a local rgos-frontend checkout instead of cloning
 #          WORK=./work OUT=./out
 #
 set -euo pipefail
@@ -144,6 +147,7 @@ BR_SRC="$WORK/buildroot"     # Buildroot source tree
 BR_OUT="$WORK/br-out"        # Buildroot output (target/, build/, host/)
 EXT="$WORK/br2-external"     # generated BR2_EXTERNAL tree (defconfig + rgos-* packages)
 RA_SRC="$WORK/retroarch-src"
+FRONTEND_SRC="$WORK/rgos-frontend"   # launcher, cloned from the rgos-frontend repo
 
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -163,6 +167,8 @@ check_deps() {
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 fetch_sources() {
+    log "Fetching the RG OS frontend"
+    bash "$ROOT/scripts/fetch-frontend.sh" "$FRONTEND_SRC"
     log "Fetching RetroArch ($RA_REF)"
     rm -rf "$RA_SRC"
     mkdir -p "$RA_SRC"
@@ -205,7 +211,7 @@ build_buildroot() {
     tar -xf "$tb" -C "$BR_SRC" --strip-components=1
     export BR2_DL_DIR="${BR2_DL_DIR:-$WORK/dl}"
     local args=(-C "$BR_SRC" "O=$BR_OUT" "BR2_EXTERNAL=$EXT"
-                "RGOS_SRC=$ROOT/distributions/RGOS/src" "RGOS_GEN=$GEN" "RGOS_RA_SRC=$RA_SRC"
+                "RGOS_SRC=$ROOT/distributions/RGOS/src" "RGOS_FRONTEND_SRC=$FRONTEND_SRC" "RGOS_GEN=$GEN" "RGOS_RA_SRC=$RA_SRC"
                 "RGOS_DEFS=$RGOS_DEFS")
     make "${args[@]}" rgos_defconfig
     make "${args[@]}"
@@ -285,7 +291,7 @@ stage_cores() {
     mkdir -p "$cache" "$out"
     # the core list is the launcher's CORES[] table, so the two cannot drift apart
     local -a cores=()
-    mapfile -t cores < <(tr -d '\r' < "$ROOT/distributions/RGOS/src/launcher/launcher.c" |
+    mapfile -t cores < <(tr -d '\r' < "$FRONTEND_SRC/launcher.c" |
                          sed -n 's/^[[:space:]]*{"\([a-z0-9_]*_libretro\.so\)", ".*/\1/p')
     ((${#cores[@]} > 0)) || die "no cores found in the launcher's CORES[] table"
     local c hdr ok=0

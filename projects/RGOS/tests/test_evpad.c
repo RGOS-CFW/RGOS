@@ -2,7 +2,7 @@
  * button/axis indices in retroarch.cfg are right whatever codes the kernel driver reports.
  * Build with -DRGOS_DEVICE_RG35XXH (see run.sh). */
 #define main rgos_launcher_main
-#include "../../../distributions/RGOS/src/launcher/launcher.c"
+#include "../../../work/rgos-frontend/launcher.c"
 #undef main
 
 #include <fcntl.h>

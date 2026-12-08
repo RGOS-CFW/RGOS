@@ -72,7 +72,7 @@ RetroArch framebuffer driver.
 
 ## Adding a system
 
-1. Add an entry to `SYSTEMS[]` and the core to `CORES[]` in `distributions/RGOS/src/launcher/launcher.c`
+1. Add an entry to `SYSTEMS[]` and the core to `CORES[]` in `launcher.c` in the [rgos-frontend](https://github.com/RGOS-CFW/rgos-frontend) repo
    (`CORES[]` is also the list `scripts/build.sh` downloads).
 2. Make sure the core's `<name>_libretro.so.zip` exists on the buildbot (`CORES_URL`), and add it to the
    download list in `scripts/build.sh`.

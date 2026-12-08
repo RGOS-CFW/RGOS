@@ -3,7 +3,7 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-launcher = (ROOT / "distributions/RGOS/src/launcher/launcher.c").read_text()
+launcher = (ROOT / "work/rgos-frontend/launcher.c").read_text()
 package = (ROOT / "packages/emulators/rgos-snes9x/rgos-snes9x.mk").read_text()
 config = (ROOT / "packages/emulators/rgos-snes9x/Config.in").read_text()
 external = (ROOT / "projects/RGOS/buildroot/Config.in").read_text()

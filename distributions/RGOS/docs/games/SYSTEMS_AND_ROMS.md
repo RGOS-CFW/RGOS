@@ -47,7 +47,7 @@ A system's core must be present in `cores/` (it is preinstalled on first launch)
 | PICO-8 | `pico8` | FAKE-08 | .p8 .png |
 | PlayStation | `psx` | PCSX-ReARMed | .cue .chd .pbp .iso .bin .img .mdf .toc .cbn .ccd .m3u .exe |
 
-The authoritative list is the `SYSTEMS[]` table in `src/launcher/launcher.c`.
+The authoritative list is the `SYSTEMS[]` table in `launcher.c` in the rgos-frontend repo.
 
 ## Arcade notes
 

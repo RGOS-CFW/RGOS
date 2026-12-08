@@ -2,7 +2,7 @@
 """Static integration checks for Sega Genesis support via Genesis Plus GX."""
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
-launcher = (ROOT / "distributions/RGOS/src/launcher/launcher.c").read_text()
+launcher = (ROOT / "work/rgos-frontend/launcher.c").read_text()
 package = (ROOT / "packages/emulators/rgos-genesis-plus-gx/rgos-genesis-plus-gx.mk").read_text()
 config = (ROOT / "packages/emulators/rgos-genesis-plus-gx/Config.in").read_text()
 build = (ROOT / "scripts/build.sh").read_text()

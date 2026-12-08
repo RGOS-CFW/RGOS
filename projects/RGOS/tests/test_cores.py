@@ -14,9 +14,9 @@ for f in ["config/buildroot/rgos_defconfig", "config/buildroot/rgos_tsps_defconf
 build = (ROOT / "scripts/build.sh").read_text()
 check("emulators" not in build and "libretro.git" not in build, "build.sh builds no cores from source")
 check("stage_cores" in build and "buildbot.libretro.com" in build and "cores-pre" in build, "build.sh downloads the buildbot cores into the payload")
-launcher0 = (ROOT / "distributions/RGOS/src/launcher/launcher.c").read_text()
+launcher0 = (ROOT / "work/rgos-frontend/launcher.c").read_text()
 check("cores_preinstall" in launcher0 and "/cores-pre/" in launcher0 and ".preinstalled" in launcher0, "launcher preinstalls the payload's cores once")
-launcher = (ROOT / "distributions/RGOS/src/launcher/launcher.c").read_text()
+launcher = (ROOT / "work/rgos-frontend/launcher.c").read_text()
 check('"/lib/' not in launcher, "launcher does not look for cores in /lib")
 for f in ["config/buildroot/rgos_defconfig", "config/buildroot/rgos_tsps_defconfig"]:
     t = (ROOT / f).read_text()
@@ -26,7 +26,7 @@ check("HB_CORES" not in launcher and "SC_CORES" not in launcher and "core_downlo
 with tempfile.TemporaryDirectory() as t:
     exe = t + "/self"
     subprocess.run(["gcc", "-w", "-DRGOS_SELFTEST", "-I" + str(ROOT / "distributions/RGOS/src/common"), "-o", exe,
-                    str(ROOT / "distributions/RGOS/src/launcher/launcher.c"), "-lm"], check=True)
+                    str(ROOT / "work/rgos-frontend/launcher.c"), "-lm"], check=True)
     r = subprocess.run([exe, "cores", t + "/share"], capture_output=True, text=True)
     check(r.returncode == 0 and "FAIL" not in r.stdout, "core table self-test")
     r = subprocess.run([exe, "wifi", t + "/wifi"], capture_output=True, text=True)

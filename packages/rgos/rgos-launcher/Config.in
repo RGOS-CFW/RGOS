@@ -2,3 +2,4 @@ config BR2_PACKAGE_RGOS_LAUNCHER
 	bool "rgos-launcher"
 	help
 	  RG OS frontend: launcher UI, game start and in-game menu.
+	  Sources come from the rgos-frontend repository (scripts/fetch-frontend.sh).

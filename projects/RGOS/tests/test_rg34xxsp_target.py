@@ -4,7 +4,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 script = (ROOT / "scripts/build.sh").read_text()
 device = (ROOT / "distributions/RGOS/src/common/device.h").read_text()
-launcher = (ROOT / "distributions/RGOS/src/launcher/launcher.c").read_text()
+launcher = (ROOT / "work/rgos-frontend/launcher.c").read_text()
 workflow = (ROOT / ".github/workflows/build-anbernic-rg34xx-sp.yml").read_text()
 release = (ROOT / ".github/workflows/release-all-devices.yml").read_text()
 doc = (ROOT / "distributions/RGOS/docs/devices/ANBERNIC_RG34XX_SP.md").read_text()
