@@ -22,6 +22,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/klog.h>
+#include <sys/syscall.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
@@ -1668,6 +1670,7 @@ static void draw_msg(const char *s);
 static void present(int full);
 static long now_ms(void);
 static int payload_load(void);
+static void glog(const char *fmt, ...);
 
 struct ap { char ssid[64]; int sig, secured; };
 static struct ap aps[32];
@@ -1847,13 +1850,148 @@ static int wifi_status(void)                              /* asks the running su
     return wifi_parse_status(o);
 }
 
+
+/* ---- Wi-Fi driver bring-up (Smart Pro: Allwinner XR829, xradio_{mac,core,wlan}_tsp.ko from Knulli) ----
+ * /init loads /lib/modules at boot, but a failure there used to be invisible. So when no interface shows up the
+ * launcher (1) loads whatever of modules.load is still missing, logging each errno, (2) does what Knulli's resume
+ * script does to wake the chip (unload the wlan module, rfkill unblock, load it again), and (3) if that still does
+ * not help, says which stage failed and writes SHARE/logs/wifi.log for a bug report. */
+static int mod_is_loaded(const char *base)                /* base = module name without .ko */
+{
+    FILE *f = fopen("/proc/modules", "r");
+    char l[256];
+    size_t n = strlen(base);
+    int r = 0;
+    while (f && fgets(l, sizeof l, f)) if (!strncmp(l, base, n) && l[n] == ' ') { r = 1; break; }
+    if (f) fclose(f);
+    return r;
+}
+
+static int mod_insmod(const char *file)                   /* 0 = loaded (or already there), else -errno */
+{
+    char p[160];
+    snprintf(p, sizeof p, "/lib/modules/%s", file);
+    int fd = open(p, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    long r = syscall(SYS_finit_module, fd, "", 0);
+    int e = errno;
+    close(fd);
+    return (r == 0 || e == EEXIST) ? 0 : -e;
+}
+
+static void rfkill_unblock_wlan(void)                     /* same as `rfkill unblock wifi` */
+{
+    int fd = open("/dev/rfkill", O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    unsigned char ev[8] = {0, 0, 0, 0, 1 /* RFKILL_TYPE_WLAN */, 3 /* RFKILL_OP_CHANGE_ALL */, 0 /* soft off */, 0};
+    ssize_t w = write(fd, ev, sizeof ev);
+    (void)w;
+    close(fd);
+}
+
+static void wifi_load_driver(void)
+{
+    static char names[64][64];
+    int n = 0;
+    FILE *f = fopen("/lib/modules/modules.load", "r");
+    char l[128];
+    while (f && n < 64 && fgets(l, sizeof l, f)) {
+        l[strcspn(l, "\r\n")] = 0;
+        if (l[0] && strlen(l) < sizeof names[0]) snprintf(names[n++], sizeof names[0], "%s", l);
+    }
+    if (f) fclose(f);
+    int rc[64] = {0};
+    for (int pass = 0; pass < 3; pass++)
+        for (int i = 0; i < n; i++) {
+            char base[64];
+            snprintf(base, sizeof base, "%s", names[i]);
+            char *dot = strrchr(base, '.'); if (dot) *dot = 0;
+            if (mod_is_loaded(base)) { rc[i] = 0; continue; }
+            rc[i] = mod_insmod(names[i]);
+        }
+    for (int i = 0; i < n; i++) if (rc[i]) glog("wifi: insmod %s failed: %s", names[i], strerror(-rc[i]));
+    /* modules in, but no interface: wake the chip the way Knulli does on resume */
+    for (int t = 0; t < 8 && wifi_find_if(); t++) usleep(500000);
+    if (wifi_find_if()) {
+        const char *w = mod_is_loaded("xradio_wlan_tsp") ? "xradio_wlan_tsp" : mod_is_loaded("xradio_wlan") ? "xradio_wlan" : NULL;
+        if (w) {
+            char ko[80];
+            glog("wifi: %s loaded but no interface: reloading it after rfkill unblock", w);
+            syscall(SYS_delete_module, w, O_NONBLOCK);
+            usleep(500000);
+            rfkill_unblock_wlan();
+            snprintf(ko, sizeof ko, "%s.ko", w);
+            int r = mod_insmod(ko);
+            if (r) glog("wifi: insmod %s failed: %s", ko, strerror(-r));
+        }
+    }
+}
+
+static void wifi_dump_file(FILE *o, const char *title, const char *path)
+{
+    char b[512];
+    FILE *f = fopen(path, "r");
+    fprintf(o, "\n== %s (%s)\n", title, path);
+    if (!f) { fprintf(o, "(cannot open: %s)\n", strerror(errno)); return; }
+    while (fgets(b, sizeof b, f)) fputs(b, o);
+    fclose(f);
+}
+
+static void wifi_dump_dir(FILE *o, const char *path)
+{
+    DIR *d = opendir(path);
+    struct dirent *e;
+    fprintf(o, "\n== ls %s\n", path);
+    if (!d) { fprintf(o, "(cannot open: %s)\n", strerror(errno)); return; }
+    while ((e = readdir(d))) if (e->d_name[0] != '.') fprintf(o, "%s\n", e->d_name);
+    closedir(d);
+}
+
+/* called when no interface appeared: sets status_msg to the failing stage and writes the diagnostics file */
+static void wifi_diag(void)
+{
+    int have = !access("/lib/modules/xradio_wlan_tsp.ko", F_OK) || !access("/lib/modules/xradio_wlan.ko", F_OK);
+    int loaded = mod_is_loaded("xradio_wlan_tsp") || mod_is_loaded("xradio_wlan");
+    snprintf(status_msg, sizeof status_msg, "%s",
+             !have ? "No Wi-Fi driver in this image (rebuild with KMODS_DIR)"
+                   : !loaded ? "Wi-Fi driver failed to load (see logs/wifi.log)"
+                             : "Wi-Fi driver loaded, no radio (see logs/wifi.log)");
+    const char *path = share_mounted ? SHARE_MNT "/logs/wifi.log" : "/tmp/wifi.log";
+    if (share_mounted) mkdir(SHARE_MNT "/logs", 0777);
+    FILE *o = fopen(path, "w");
+    if (!o) return;
+    fprintf(o, "RG OS Wi-Fi diagnostics: %s\n", status_msg);
+    wifi_dump_dir(o, "/lib/modules");
+    wifi_dump_dir(o, "/lib/firmware");
+    wifi_dump_file(o, "module load log from /init", "/tmp/modload.log");
+    wifi_dump_file(o, "loaded modules", "/proc/modules");
+    wifi_dump_dir(o, "/sys/class/net");
+    wifi_dump_dir(o, "/sys/class/rfkill");
+    wifi_dump_dir(o, "/sys/class/mmc_host");
+    static char kb[1 << 17];
+    int k = klogctl(3, kb, (int)sizeof kb - 1);               /* SYSLOG_ACTION_READ_ALL */
+    fprintf(o, "\n== kernel log lines about the radio\n");
+    if (k > 0) {
+        kb[k] = 0;
+        static const char *const kw[] = {"xradio", "XRADIO", "mmc", "sdio", "SDIO", "wlan", "WLAN", "rfkill", "wifi", "WIFI", "firmware", "80211", NULL};
+        for (char *ln = strtok(kb, "\n"); ln; ln = strtok(NULL, "\n"))
+            for (int i = 0; kw[i]; i++) if (strstr(ln, kw[i])) { fprintf(o, "%s\n", ln); break; }
+    } else fprintf(o, "(klogctl: %s)\n", strerror(errno));
+    fclose(o);
+    glog("wifi: %s -> %s", status_msg, path);
+}
+
 static int wifi_start(void)                               /* 0 = running; -1 = status_msg says why */
 {
     if (wifi_on) return 0;
     if (payload_load() < 0) return -1;
     /* the driver module may still be loading (/init loads them in the background) or probing: give it a moment */
     for (int i = 0; i < 20 && wifi_find_if(); i++) usleep(500000);
-    if (wifi_find_if()) { snprintf(status_msg, sizeof status_msg, "No Wi-Fi driver loaded (see /tmp/modload.log)"); return -1; }
+    if (wifi_find_if()) {
+        wifi_load_driver();                                   /* /init's loader may have failed or lost a race: do it again, loudly */
+        for (int i = 0; i < 30 && wifi_find_if(); i++) usleep(500000);
+    }
+    if (wifi_find_if()) { wifi_diag(); return -1; }
     mkdir(WPA_CTRL, 0700); mkdir("/var", 0755); mkdir("/var/run", 0755); mkdir("/var/db", 0755); mkdir("/etc", 0755);
     wifi_write_wpa_conf();
     const char *const sup[] = {"/bin/wpa_supplicant", "-B", "-i", wifi_if, "-c", WPA_CONF, NULL};
@@ -2635,6 +2773,7 @@ static void qfx_render(long ms)
 #ifdef RGOS_SELFTEST
 static long now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000L + t.tv_nsec / 1000000L; }
 static int payload_load(void) { return -1; }   /* host test: no payload */
+static void glog(const char *fmt, ...) { (void)fmt; }
 /* host test:  ./rgos_self [rot] [screen] [sel] > out.ppm     (screenshot)
  *             RGOS_BENCH=1 ./rgos_self [rot]                 (draw time per frame)
  *             ./rgos_self input                              (parser checks) */
