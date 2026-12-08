@@ -2700,7 +2700,7 @@ static void ev_abs_dir(int i, int axis, int value)      /* stick: 25%/75% thresh
     ev_dir[i][axis] = d;
 }
 
-static void uin_ev_passthrough(const struct input_event *e);
+static void uin_ev_passthrough(int dev, const struct input_event *e);
 
 static void ev_pump(int i)
 {
@@ -2724,7 +2724,7 @@ static void ev_pump(int i)
                 continue;
             }
 #endif
-            if (ev_is_pad[i]) uin_ev_passthrough(&e[k]);
+            if (ev_is_pad[i]) uin_ev_passthrough(i, &e[k]);
             if (e[k].type == EV_KEY && e[k].value == 1) { ev_total++; ev_lastcode = e[k].code; ev_key(e[k].code); }
             else if (e[k].type == EV_ABS) {
                 if (e[k].code == ABS_HAT0X && e[k].value) { ev_total++; kpush(e[k].value < 0 ? K_LEFT : K_RIGHT); }
@@ -3038,6 +3038,11 @@ static const struct { int role, axis, code; } PADAX[] = {      /* joydev axes 0.
     {R_PADL, 0, ABS_X}, {R_PADL, 1, ABS_Y}, {R_PADR, 0, ABS_RX}, {R_PADR, 1, ABS_RY},
 };
 #define NPADAX ((int)(sizeof PADAX / sizeof PADAX[0]))
+#if defined(RGOS_EVDEV_PAD)
+#define EVPAD 1
+#else
+#define EVPAD 0
+#endif
 static unsigned uin_cur;
 static int uin_axv[NPADAX];
 
@@ -3048,17 +3053,13 @@ static int uin_open(void)
     if (uin_fd < 0) return -1;
     ioctl(uin_fd, UI_SET_EVBIT, EV_KEY);
     for (int i = 0; i < NPADBTN; i++) ioctl(uin_fd, UI_SET_KEYBIT, PADBTN[i].code);
-#if defined(RGOS_EVDEV_PAD)
-    /* On evdev-based targets, advertise the Linux gamepad key/axis namespace on our virtual
-     * pad so RetroArch can consume the same controls through one stable device, independent
-     * of eventN numbering. */
-    for (int c = BTN_MISC; c <= KEY_MAX; c++) ioctl(uin_fd, UI_SET_KEYBIT, c);
-    ioctl(uin_fd, UI_SET_EVBIT, EV_ABS);
-    for (int c = ABS_X; c <= ABS_MAX; c++) ioctl(uin_fd, UI_SET_ABSBIT, c);
-#endif
+    /* The virtual pad advertises exactly the PADBTN buttons and PADAX axes, on every target: joydev
+     * numbers buttons and axes by key/axis code, so this is what makes the fixed 0-13 / 0-3 indices in
+     * /etc/retroarch.cfg right. On evdev targets the real pad is translated into this layout by
+     * uin_ev_passthrough(); advertising every Linux code here would renumber everything. */
     struct uinput_user_dev u;
     memset(&u, 0, sizeof u);
-    if (stick_fmt != SF_OFF) {
+    if (stick_fmt != SF_OFF || EVPAD) {
         ioctl(uin_fd, UI_SET_EVBIT, EV_ABS);
         for (int i = 0; i < NPADAX; i++) {
             ioctl(uin_fd, UI_SET_ABSBIT, PADAX[i].code);
@@ -3066,19 +3067,6 @@ static int uin_open(void)
             u.absmax[PADAX[i].code] = STICK_MAX;
         }
     }
-#if defined(RGOS_EVDEV_PAD)
-    for (int c = ABS_X; c <= ABS_MAX; c++) {
-        u.absmin[c] = -32768;
-        u.absmax[c] = 32767;
-        u.absfuzz[c] = 16;
-        u.absflat[c] = 128;
-        for (int i = 0; i < MAX_EV; i++) if (ev_is_pad[i] && ev_abs_valid[i][c]) {
-            u.absmin[c] = ev_abs_min[i][c];
-            u.absmax[c] = ev_abs_max[i][c];
-            break;
-        }
-    }
-#endif
     snprintf(u.name, UINPUT_MAX_NAME_SIZE, "RGOS Pad");
     u.id.bustype = BUS_VIRTUAL; u.id.vendor = 0x474f; u.id.product = 0x0001; u.id.version = 1;
     if (write(uin_fd, &u, sizeof u) != (ssize_t)sizeof u || ioctl(uin_fd, UI_DEV_CREATE) < 0) {
@@ -3099,22 +3087,103 @@ static void uin_emit(int type, int code, int val)
     (void)r;
 }
 
-static void uin_ev_passthrough(const struct input_event *e)
-{
 #if defined(RGOS_EVDEV_PAD)
-    if (uin_fd < 0 || !e) return;
-    /* Keep the original Linux button/axis codes: the kernel input driver describes the
-     * controller in the standard evdev gamepad namespace. */
-    if (e->type == EV_KEY && e->code <= KEY_MAX)
-        uin_emit(EV_KEY, e->code, e->value);
-    else if (e->type == EV_ABS && e->code <= ABS_MAX)
-        uin_emit(EV_ABS, e->code, e->value);
-    else if (e->type == EV_SYN && e->code == SYN_REPORT)
-        uin_emit(EV_SYN, SYN_REPORT, 0);
-#else
-    (void)e;
-#endif
+/* evdev targets (RG35XX H, ...): the real pad is translated into the same normalised layout the UART
+ * pads use (PADBTN / PADAX), so one retroarch.cfg index table is right whatever codes the kernel driver
+ * uses. Only the ten face/shoulder/start buttons, the D-pad and the four stick axes are forwarded:
+ * stick clicks (THUMBL/THUMBR), MODE and the rest are dropped instead of landing on some other index. */
+static unsigned evpad_src[NPADBTN];                      /* per button: bit 0 = key, bit 1 = hat / analog trigger */
+static int evpad_on[NPADBTN], evpad_ax[NPADAX];
+static unsigned char evpad_seen[(KEY_MAX + 8) / 8];      /* unmapped button codes already logged */
+
+static void evpad_btn(int code, int src, int down)
+{
+    for (int i = 0; i < NPADBTN; i++) {
+        if (PADBTN[i].code != code) continue;
+        if (down) evpad_src[i] |= 1u << src; else evpad_src[i] &= ~(1u << src);
+        int on = evpad_src[i] != 0;
+        if (on != evpad_on[i]) { evpad_on[i] = on; uin_emit(EV_KEY, code, on); }
+        return;
+    }
 }
+
+static void evpad_axis(int ax, int v)
+{
+    if (ax & 1 ? flip_y : flip_x) v = -v;                /* Settings > Controller applies here too */
+    if (v != evpad_ax[ax]) { evpad_ax[ax] = v; uin_emit(EV_ABS, PADAX[ax].code, v); }
+}
+
+static int evpad_scale(int dev, int code, int v)         /* device range -> -STICK_MAX..STICK_MAX, 12 % dead zone */
+{
+    long lo = ev_abs_min[dev][code], hi = ev_abs_max[dev][code], half = (hi - lo) / 2, d = v - (lo + half);
+    if (!ev_abs_valid[dev][code] || half <= 0) return 0;
+    long m = d < 0 ? -d : d, dz = half / 8;
+    if (m <= dz) return 0;
+    long o = (m - dz) * STICK_MAX / (half - dz);
+    if (o > STICK_MAX) o = STICK_MAX;
+    return d < 0 ? -(int)o : (int)o;
+}
+
+static void uin_ev_passthrough(int dev, const struct input_event *e)
+{
+    if (uin_fd < 0 || !e) return;
+    if (e->type == EV_KEY) {
+        if (e->value == 2) return;                       /* auto-repeat */
+        int b = 0;
+        switch (e->code) {
+        case BTN_SOUTH: case BTN_EAST: case BTN_NORTH: case BTN_WEST:
+        case BTN_TL: case BTN_TR: case BTN_TL2: case BTN_TR2: case BTN_SELECT: case BTN_START:
+            b = e->code; break;
+        case BTN_DPAD_UP: case KEY_UP: b = BTN_DPAD_UP; break;
+        case BTN_DPAD_DOWN: case KEY_DOWN: b = BTN_DPAD_DOWN; break;
+        case BTN_DPAD_LEFT: case KEY_LEFT: b = BTN_DPAD_LEFT; break;
+        case BTN_DPAD_RIGHT: case KEY_RIGHT: b = BTN_DPAD_RIGHT; break;
+        }
+        if (b) evpad_btn(b, 0, e->value != 0);
+        else if (e->code <= KEY_MAX && !(evpad_seen[e->code >> 3] & (1u << (e->code & 7)))) {
+            evpad_seen[e->code >> 3] |= (unsigned char)(1u << (e->code & 7));
+            glog("input: '%s' button 0x%x is not mapped to the RG OS pad (ignored)", ev_name[dev], e->code);
+        }
+    } else if (e->type == EV_ABS) {
+        int c = e->code, v = e->value;
+        int zstick = !ev_abs_valid[dev][ABS_RX] && ev_abs_valid[dev][ABS_Z] && ev_abs_valid[dev][ABS_RZ];
+        if (c == ABS_HAT0X) { evpad_btn(BTN_DPAD_LEFT, 1, v < 0); evpad_btn(BTN_DPAD_RIGHT, 1, v > 0); }
+        else if (c == ABS_HAT0Y) { evpad_btn(BTN_DPAD_UP, 1, v < 0); evpad_btn(BTN_DPAD_DOWN, 1, v > 0); }
+        else if (c == ABS_X) evpad_axis(0, evpad_scale(dev, c, v));
+        else if (c == ABS_Y) evpad_axis(1, evpad_scale(dev, c, v));
+        else if (c == ABS_RX || (zstick && c == ABS_Z)) evpad_axis(2, evpad_scale(dev, c, v));
+        else if (c == ABS_RY || (zstick && c == ABS_RZ)) evpad_axis(3, evpad_scale(dev, c, v));
+        else if (c == ABS_Z || c == ABS_BRAKE || c == ABS_RZ || c == ABS_GAS) {   /* analog triggers -> L2 / R2 */
+            int right = c == ABS_RZ || c == ABS_GAS;
+            if (ev_abs_valid[dev][c])
+                evpad_btn(right ? BTN_TR2 : BTN_TL2, 1, v > ev_abs_min[dev][c] + (ev_abs_max[dev][c] - ev_abs_min[dev][c]) / 2);
+        }
+    } else if (e->type == EV_SYN && e->code == SYN_REPORT) {
+        uin_emit(EV_SYN, SYN_REPORT, 0);
+    }
+}
+
+static void evpad_log(void)                              /* what the kernel pad offers: makes a wrong mapping easy to diagnose */
+{
+    for (int i = 0; i < MAX_EV; i++) {
+        if (ev_fd[i] <= 0 || !ev_is_pad[i]) continue;
+        unsigned long bits[(KEY_MAX + 8 * sizeof(unsigned long)) / (8 * sizeof(unsigned long))];
+        char kl[240], al[160];
+        int kn = 0, an = 0;
+        kl[0] = al[0] = 0;
+        memset(bits, 0, sizeof bits);
+        if (ioctl(ev_fd[i], EVIOCGBIT(EV_KEY, sizeof bits), bits) >= 0)
+            for (int c = BTN_MISC; c <= KEY_MAX && kn < 220; c++)
+                if (bits[c / (8 * sizeof(unsigned long))] & (1UL << (c % (8 * sizeof(unsigned long))))) kn += snprintf(kl + kn, sizeof kl - (size_t)kn, " %x", c);
+        for (int a = 0; a < ABS_CNT && an < 140; a++)
+            if (ev_abs_valid[i][a]) an += snprintf(al + an, sizeof al - (size_t)an, " %x[%d..%d]", a, ev_abs_min[i][a], ev_abs_max[i][a]);
+        glog("input: pad event%d '%s' buttons:%s axes:%s", i, ev_name[i], kl, al);
+    }
+}
+#else
+static void uin_ev_passthrough(int dev, const struct input_event *e) { (void)dev; (void)e; }
+static void evpad_log(void) {}
+#endif
 
 static void uin_sync(void)
 {
@@ -3145,8 +3214,13 @@ static void uin_release(void)
     uin_cur = ~0u;
     unsigned keep = 0;
     for (int i = 0; i < NPADBTN; i++) uin_emit(EV_KEY, PADBTN[i].code, 0);
-    if (stick_fmt != SF_OFF)
+    if (stick_fmt != SF_OFF || EVPAD)
         for (int i = 0; i < NPADAX; i++) { uin_emit(EV_ABS, PADAX[i].code, 0); uin_axv[i] = 0; }
+#if defined(RGOS_EVDEV_PAD)
+    memset(evpad_src, 0, sizeof evpad_src);
+    memset(evpad_on, 0, sizeof evpad_on);
+    memset(evpad_ax, 0, sizeof evpad_ax);
+#endif
     uin_emit(EV_SYN, SYN_REPORT, 0);
     uin_cur = keep;
 }
@@ -3231,6 +3305,7 @@ static int launch_game(int s, const char *rom)
         fprintf(stderr, "RG OS: no /dev/uinput, controls will not work\n");
         glog("warning: cannot open /dev/uinput (%s): controls will not work", strerror(errno));
     }
+    evpad_log();
     if ((size_t)snprintf(path, sizeof path, SHARE_MNT "/roms/%s/%s", SYSTEMS[s].dir, rom) >= sizeof path) {
         glog("launch failed: rom path too long");
         return -1;

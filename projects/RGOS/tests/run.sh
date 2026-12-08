@@ -9,6 +9,9 @@ for prof in "" "-DRGOS_DEVICE_TSPS" "-DRGOS_DEVICE_RG35XXH" "-DRGOS_DEVICE_RG34X
     gcc -Wall -Wextra -Wno-unused-parameter $prof -Idistributions/RGOS/src/common -o "$T/dev" projects/RGOS/tests/test_device.c -lm
     "$T/dev" || rc=1
 done
+echo "== launcher: evdev pad -> normalised RG OS pad (RG35XX H) =="
+gcc -w -DRGOS_DEVICE_RG35XXH -Idistributions/RGOS/src/common -o "$T/evpad" projects/RGOS/tests/test_evpad.c -lm
+"$T/evpad" | tail -3 || rc=1
 echo "== launcher: original input selftest =="
 gcc -DRGOS_SELFTEST -Wall -Idistributions/RGOS/src/common -o "$T/self" distributions/RGOS/src/launcher/launcher.c -lm 2>/dev/null
 "$T/self" input >/dev/null && echo "ok" || rc=1

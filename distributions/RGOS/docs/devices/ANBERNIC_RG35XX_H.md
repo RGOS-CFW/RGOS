@@ -17,9 +17,12 @@ The expected base asset for the default release settings is
 - SoC: Allwinner H700, 64-bit ARM Cortex-A53
 - Panel: 3.5-inch 640×480 IPS (panel revision / DTB compatibility is inherited from KNULLI)
 - Face-button layout: Nintendo-labelled mapping (A=right, B=bottom, X=top, Y=left). The RG35XX H build installs its own RetroArch input profile; TrimUI profiles are unchanged.
-- Input: Linux evdev gamepad devices; the RG OS launcher forwards standard Linux key and
-  absolute-axis events into its virtual uinput controller while a game is running. Axis ranges are
-  copied from the detected hardware input device.
+- Input: Linux evdev gamepad devices. While a game runs, the launcher translates their events into
+  its fixed virtual uinput controller (A/B/X/Y, L/R, L2/R2, Select, Start, D-pad from the hat or from
+  `BTN_DPAD_*`/arrow keys, and both sticks scaled to a common range), so the button indices in
+  `retroarch-rg35xxh.cfg` do not depend on the kernel driver's codes. Stick clicks and MODE are not
+  forwarded. `logs/rgos.log` lists the buttons and axes the pad reports at every game start
+  (`input: pad event...`) and notes any button that is not mapped (`input: ... is not mapped`).
 - UART pad MCU and TrimUI power GPIO handling are disabled for this target.
 - Display is treated as native landscape framebuffer geometry; no TrimUI rotation is applied.
 
