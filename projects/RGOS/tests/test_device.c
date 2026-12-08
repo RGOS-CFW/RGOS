@@ -200,6 +200,33 @@ int main(void)
             check(theme == 0, "theme: out-of-range value falls back to the default");
             unlink(f);
         }
+        /* --- Settings > Customizability > Joystick LEDs --- */
+        {
+            share_mounted = 1; tz_loaded = 1; tz_user = 0; led_color = 0; led_dirty = 0;
+            snprintf(f, sizeof f, "%s/rgos.cfg", cd); unlink(f);
+#if !defined(RGOS_EVDEV_PAD)
+            check(led_color == 0 && !strcmp(LEDS[0].name, "White") && !strcmp(LEDS[0].hex, "FFFFFF"), "led: default is solid white");
+            led_change(1);
+            check(led_color == 1 && !strcmp(status_msg, "Saved"), "led: next colour applies and saves");
+            led_color = 0; tz_load();
+            check(led_color == 1 && led_dirty, "led: choice restored from the config file and queued for the main loop");
+            led_change(-1); led_change(-1);
+            check(led_color == NLEDS - 1 && !strcmp(LEDS[led_color].name, "Off"), "led: previous wraps round to the last colour");
+            led_change(1);
+            check(led_color == 0, "led: next wraps round to the first colour");
+            fp = fopen(f, "r"); char lcfg[200] = ""; if (fp) { size_t r = fread(lcfg, 1, sizeof lcfg - 1, fp); lcfg[r] = 0; fclose(fp); }
+            check(!strstr(lcfg, "ledcolor="), "led: default is not written to the config file");
+            { struct row rw; memset(&rw, 0, sizeof rw); cust_row(2, &rw); check(!strcmp(rw.label, "Joystick LEDs") && !strcmp(rw.value, "White"), "led: settings row shows the colour name"); }
+            { FILE *bd = fopen(f, "w"); if (bd) { fputs("ledcolor=99\n", bd); fclose(bd); } }
+            led_color = 3; tz_load();
+            check(led_color == 0, "led: out-of-range value falls back to the default");
+#else
+            { struct row rw; memset(&rw, 0, sizeof rw); cust_row(2, &rw); check(!strcmp(rw.value, "Not available"), "led: row says Not available on evdev devices"); }
+            led_change(1);
+            check(led_color == 0, "led: no change on evdev devices");
+#endif
+            led_color = 0; led_dirty = 0; unlink(f);
+        }
         /* --- Settings > Customizability > Home layout --- */
         {
             share_mounted = 1; tz_loaded = 1; tz_user = 0;

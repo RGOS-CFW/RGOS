@@ -33,6 +33,7 @@ Favorites and history are plain text files, `SHARE/config/favorites.txt` and
 - **General**: timezone, 12-hour clock, brightness.
 - **Controller**: flip the X or Y axis of both sticks, and recalibrate the sticks.
 - **Customizability**: **Color scheme** — Midnight (default), Daylight, Forest, Sunset, Violet or Mono. A or R = next, L = previous; it applies immediately.
+  - **Joystick LEDs** (Smart Pro only): White (default), Red, Orange, Yellow, Green, Cyan, Blue, Purple, Pink or Off. A or R = next, L = previous; it applies immediately and is remembered.
   - **Home layout**: choose how many buttons sit in a row (2, 3 or 4; L/R or A), show or hide each home button (A) and reorder them (L = up, R = down). **Settings** can't be hidden, so you can always get back here. **Reset layout** restores the default.
 
 - **Connectivity**: **Wi-Fi** switch, **Network** (scan with X, connect with A; secured networks ask
