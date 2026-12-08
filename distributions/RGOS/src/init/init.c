@@ -116,7 +116,7 @@ static void power(int off)
 static void modules_load(void)
 {
     static char names[MOD_MAX][64];                          /* static: a full Knulli module tree is big */
-    static int done[MOD_MAX];
+    static int done[MOD_MAX], last_err[MOD_MAX];
     int n = 0;
     FILE *lf = fopen(MOD_DIR "/modules.load", "r");
     char line[128];
@@ -152,8 +152,8 @@ static void modules_load(void)
             if (r == 0 || err == EEXIST) {
                 done[i] = 1; left--; progress = 1;
                 if (lg) fprintf(lg, "pass %d: loaded %s%s\n", pass, names[i], r ? " (already there)" : "");
-            } else if (pass == 11 && lg) {
-                fprintf(lg, "FAILED %s: %s\n", names[i], strerror(err));
+            } else {
+                last_err[i] = err;
             }
         }
         if (!progress) break;
@@ -161,7 +161,7 @@ static void modules_load(void)
     }
     if (lg) {
         fprintf(lg, "%d of %d modules loaded\n", n - left, n);
-        for (int i = 0; i < n; i++) if (!done[i]) fprintf(lg, "not loaded: %s\n", names[i]);
+        for (int i = 0; i < n; i++) if (!done[i]) fprintf(lg, "FAILED %s: %s\n", names[i], strerror(last_err[i]));
         fclose(lg);
     }
 }
