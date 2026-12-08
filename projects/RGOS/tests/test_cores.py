@@ -15,6 +15,10 @@ build = (ROOT / "scripts/build.sh").read_text()
 check("_libretro.so" not in build and "emulators" not in build, "build.sh neither builds nor stages cores")
 launcher = (ROOT / "distributions/RGOS/src/launcher/launcher.c").read_text()
 check('"/lib/' not in launcher, "launcher does not look for cores in /lib")
+for f in ["config/buildroot/rgos_defconfig", "config/buildroot/rgos_tsps_defconfig"]:
+    t = (ROOT / f).read_text()
+    check(all(k in t for k in ["WPA_SUPPLICANT=y", "DHCPCD=y", "LIBCURL_CURL=y", "CA_CERTIFICATES=y", "UNZIP=y"]), f + " has the Wi-Fi tools")
+check("Connectivity" in launcher and "SC_CONN" in launcher, "Settings has a Connectivity group")
 check("HB_CORES" in launcher and "SC_CORES" in launcher, "Core Installer screen exists")
 with tempfile.TemporaryDirectory() as t:
     exe = t + "/self"
@@ -22,4 +26,6 @@ with tempfile.TemporaryDirectory() as t:
                     str(ROOT / "distributions/RGOS/src/launcher/launcher.c"), "-lm"], check=True)
     r = subprocess.run([exe, "cores", t + "/share"], capture_output=True, text=True)
     check(r.returncode == 0 and "FAIL" not in r.stdout, "core installer self-test")
+    r = subprocess.run([exe, "wifi", t + "/wifi"], capture_output=True, text=True)
+    check(r.returncode == 0 and "FAIL" not in r.stdout, "Wi-Fi / download self-test")
 sys.exit(1 if bad else 0)
