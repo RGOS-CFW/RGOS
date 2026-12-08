@@ -68,7 +68,9 @@
 #                                   rgos.padl=ttyAS5 rgos.padr=ttyAS7 rgos.baud=9600 rgos.pwr=335 rgos.rot=270 rgos.fb=native
 #          KMODS_DIR=...            directory with kernel modules (*.ko, *.ko.gz, *.ko.xz, modules.dep) to put into the
 #                                   ramdisk in addition to what Knulli's ramdisks contain; get one with tools/grab_kmods.sh.
-#                                   Needed on the Smart Pro S when its display driver is a module in Knulli's root fs.
+#                                   Needed on the Smart Pro S when its display driver is a module in Knulli's root fs, and
+#                                   on the Smart Pro for Wi-Fi (the XR829 driver xradio_*_tsp.ko is a module in Knulli's root fs):
+#                                   sudo DEVICE=trimui-smart-pro tools/grab_kmods.sh <knulli a133 .img> kmods
 #          WORK=./work OUT=./out
 #
 set -euo pipefail
@@ -282,6 +284,12 @@ build_ramdisk() {
         for d in $KMODS_DIR; do kargs+=(--extra-dir "$d"); done    # space separated list allowed
     fi
     python3 -I "$TOOLS/knulli_tool.py" kmods --knulli-dir "$KNULLI_DIR" --output "$rdx" "${kargs[@]}"
+    if [[ "$RGOS_DEVICE" == tsp && ! -f "$rdx/lib/modules/xradio_wlan_tsp.ko" ]]; then
+        echo "warning: no xradio_wlan_tsp.ko in the ramdisk: Wi-Fi will say 'No Wi-Fi driver loaded' on this build." >&2
+        echo "         Knulli keeps the Smart Pro's XR829 Wi-Fi driver in its root file system, not in its ramdisk. Get it with" >&2
+        echo "           sudo DEVICE=trimui-smart-pro tools/grab_kmods.sh <knulli-a133-trimui-smart-pro .img> kmods" >&2
+        echo "         and rebuild with KMODS_DIR=\$PWD/kmods (the CI workflow does this by default)." >&2
+    fi
     cp "$BR_OUT/target/opt/rgos/init" "$WORK/init"
     if [[ "$RGOS_DEVICE" == tsps || "$RGOS_DEVICE" == rg35xxh || "$RGOS_DEVICE" == rg34xxsp ]]; then RD_MAX="${RD_MAX:-48000000}"; else RD_MAX="${RD_MAX:-3850000}"; fi   # S: boot partition is sized to fit
     python3 -I "$TOOLS/knulli_tool.py" cpio --init "$WORK/init" --extra "$rdx" --output "$RD_FILE"
