@@ -7,53 +7,95 @@
 # Knulli's root file system is a squashfs file on its big first FAT/ext partition. On the Smart Pro S the
 # display stack is probably built as modules that live there, not in the ramdisk, so RG OS needs its own copy.
 # Linux only; needs: losetup, mount, find, and `unsquashfs` (apt install squashfs-tools).
-# NOT RUN AGAINST A REAL KNULLI S IMAGE: the paths are found with `find`, not assumed. If it reports nothing, run
-# it with DEBUG=1 and paste the output.
+#
+# Which modules/firmware are copied:
+#   DEVICE=trimui-smart-pro   only the Allwinner XR829 Wi-Fi driver (xradio_*_tsp.ko, in Knulli's load order) and its
+#                             firmware. The Smart Pro's boot partition is a fixed 15 MiB, so the whole 49 MiB module tree
+#                             does not fit, and the GPU/camera modules in it are not wanted anyway.
+#   anything else             every module (and the common Wi-Fi/BT firmware) found, as before.
+#   KMODS_KEEP="a.ko b.ko"    override: copy only these modules, in this load order (names, no paths)
+#   FW_KEEP="fw_x.bin dir*"   override: copy only these firmware files/dirs (shell globs, relative to lib/firmware)
+#   KMODS_VER=4.9.191         which /lib/modules/<version> to use (default: the first one; the Knulli A133 root file
+#                             system also carries 4.9.191_v90s, which belongs to the Powkiddy V90S)
+# Checked against knulli-a133-trimui-smart-pro-scarab-20260511 (root fs = boot/knulli, a squashfs holding
+# lib/modules/4.9.191 and lib/firmware). Not run against the S image. If it reports nothing, run it with DEBUG=1.
 set -euo pipefail
 src="${1:?usage: $0 <knulli.img|/dev/sdX> <output dir>}"; out="${2:?usage: $0 <knulli.img|/dev/sdX> <output dir>}"
 [[ $EUID -eq 0 ]] || { echo "run as root (needs losetup/mount)" >&2; exit 1; }
 command -v unsquashfs >/dev/null || { echo "need unsquashfs (apt install squashfs-tools)" >&2; exit 1; }
+# per-device default: the Smart Pro (A133) has the XR829 Wi-Fi chip; Knulli loads these three, in this order, on it
+if [[ -z "${KMODS_KEEP:-}" && "${DEVICE:-}" == trimui-smart-pro ]]; then
+    KMODS_KEEP="xradio_mac_tsp.ko xradio_core_tsp.ko xradio_wlan_tsp.ko"
+    [[ -n "${FW_KEEP:-}" ]] || FW_KEEP="boot_xr829.bin fw_xr829.bin etf_xr829.bin"
+fi
+KMODS_KEEP="${KMODS_KEEP:-}"; FW_KEEP="${FW_KEEP:-}"
 t="$(mktemp -d)"; dev="$src"; loop=""
 cleanup() { mountpoint -q "$t/p" 2>/dev/null && umount "$t/p"; [[ -n "$loop" ]] && losetup -d "$loop" || true; rm -rf "$t"; }
 trap cleanup EXIT
 if [[ -f "$src" ]]; then loop="$(losetup -fP --show "$src")"; dev="$loop"; fi
 mkdir -p "$t/p" "$out"
 found=0
+# copy_modules <version dir>: everything, or only KMODS_KEEP (in that order; modules.order records it for /init)
+copy_modules() {
+    local dir="$1" m f
+    if [[ -z "$KMODS_KEEP" ]]; then cp -r "$dir/." "$out/"; return 0; fi
+    : > "$out/modules.order"
+    for m in $KMODS_KEEP; do
+        f="$(find "$dir" -name "$m" -o -name "$m.gz" -o -name "$m.xz" 2>/dev/null | head -1)"
+        if [[ -z "$f" ]]; then echo "warning: $m not found in $dir" >&2; continue; fi
+        cp "$f" "$out/"; echo "$m" >> "$out/modules.order"
+    done
+    [[ -s "$out/modules.order" ]] || { rm -f "$out/modules.order"; return 1; }
+    echo "modules (KMODS_KEEP): $(tr '\n' ' ' < "$out/modules.order")"
+}
+# copy_firmware <lib/firmware dir>: the common Wi-Fi/BT blobs, or only FW_KEEP
+copy_firmware() {
+    local src="$1" f
+    mkdir -p "$out/firmware"
+    if [[ -n "$FW_KEEP" ]]; then
+        for f in $FW_KEEP; do
+            # shellcheck disable=SC2086
+            ( cd "$src" && for g in $f; do [[ -e "$g" ]] && cp -r --parents "$g" "$out/firmware/" || echo "warning: firmware $g not found" >&2; done )
+        done
+    elif [[ -n "${FW_ALL:-}" ]]; then cp -r "$src/." "$out/firmware/"
+    else
+        for f in "$src"/*; do
+            case "$(basename "$f")" in
+                rtlwifi|rtw88|rtw89|rtl_bt|rtl_nic|brcm|cypress|ath*|mediatek|mrvl|aic8800*|aic*|xr*|uwe*|*regulatory*|*.bin|*.hcd|*.txt|*.ini|*.cfg) cp -r "$f" "$out/firmware/" ;;
+            esac
+        done
+    fi
+    echo "firmware: $(find "$out/firmware" -type f | wc -l) files (FW_ALL=1 copies everything)"
+}
 for part in "${dev}"p[0-9]* "${dev}"[0-9]*; do
     [[ -b "$part" ]] || continue
     mount -o ro "$part" "$t/p" 2>/dev/null || continue
     [[ -n "${DEBUG:-}" ]] && { echo "== $part"; ls "$t/p" | head -20; }
     # 1) modules lying around in plain files
     if mods="$(find "$t/p" -type d -path '*lib/modules/*' -name 'kernel' 2>/dev/null | head -1)" && [[ -n "$mods" ]]; then
-        cp -r "$(dirname "$mods")/." "$out/"; found=1
+        copy_modules "$(dirname "$mods")" && found=1
     fi
-    # 2) modules inside a squashfs (Batocera/Knulli: boot/batocera)
+    # 2) modules inside a squashfs (Batocera: boot/batocera, Knulli: boot/knulli): found by its magic, not its name
     while IFS= read -r sq; do
         [[ -n "${DEBUG:-}" ]] && echo "squashfs candidate: $sq"
-        if unsquashfs -n -d "$t/sq" -e lib/modules "$sq" >/dev/null 2>&1 || unsquashfs -n -d "$t/sq" "$sq" 'lib/modules' >/dev/null 2>&1; then
-            ver="$(ls "$t/sq/lib/modules" 2>/dev/null | head -1)"
-            [[ -n "$ver" ]] && { cp -r "$t/sq/lib/modules/$ver/." "$out/"; found=1; }
+        # (unsquashfs's -e takes a *file list*, not a path: the paths to extract are plain trailing arguments)
+        if unsquashfs -n -d "$t/sq" "$sq" lib/modules >/dev/null 2>&1; then
+            ver="${KMODS_VER:-$(ls "$t/sq/lib/modules" 2>/dev/null | sort | head -1)}"
+            [[ -n "$ver" && -d "$t/sq/lib/modules/$ver" ]] && { echo "kernel modules: $sq lib/modules/$ver"; copy_modules "$t/sq/lib/modules/$ver" && found=1; }
             rm -rf "$t/sq"
             # firmware for the Wi-Fi / Bluetooth chips (the driver loads fine but finds no radio without it)
             if unsquashfs -n -d "$t/fw" "$sq" lib/firmware >/dev/null 2>&1 && [[ -d "$t/fw/lib/firmware" ]]; then
-                mkdir -p "$out/firmware"
-                if [[ -n "${FW_ALL:-}" ]]; then cp -r "$t/fw/lib/firmware/." "$out/firmware/"
-                else
-                    for f in "$t/fw/lib/firmware"/*; do
-                        case "$(basename "$f")" in
-                            rtlwifi|rtw88|rtw89|rtl_bt|rtl_nic|brcm|cypress|ath*|mediatek|mrvl|aic8800*|aic*|xr*|uwe*|*regulatory*|*.bin|*.hcd|*.txt|*.ini|*.cfg) cp -r "$f" "$out/firmware/" ;;
-                        esac
-                    done
-                fi
-                echo "firmware: $(find "$out/firmware" -type f | wc -l) files (FW_ALL=1 copies everything)"
+                copy_firmware "$t/fw/lib/firmware"
             fi
             rm -rf "$t/fw"
         fi
-    done < <(find "$t/p" -maxdepth 3 -type f \( -name 'batocera' -o -name '*.squashfs' -o -name 'rootfs*' \) -size +1M 2>/dev/null)
+    done < <(find "$t/p" -maxdepth 3 -type f -size +1M 2>/dev/null | while IFS= read -r f; do
+                 [[ "$(head -c4 "$f" 2>/dev/null)" == hsqs ]] && printf '%s\n' "$f"    # squashfs magic (little endian)
+             done)
     umount "$t/p"
     (( found )) && break
 done
 (( found )) || { echo "no kernel modules found; run again with DEBUG=1 and paste the output" >&2; exit 2; }
 n="$(find "$out" -name '*.ko*' | wc -l)"
 echo "copied $n modules to $out (modules.dep: $([[ -f "$out/modules.dep" ]] && echo yes || echo no))"
-echo "now: KMODS_DIR=$out DEVICE=trimui-smart-pro-s ./build.sh"
+echo "now: KMODS_DIR=$out DEVICE=${DEVICE:-trimui-smart-pro-s} ./build.sh"
