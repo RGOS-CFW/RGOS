@@ -104,7 +104,7 @@ jobs:
             entries+=('{"device":"anbernic-rg34xx-sp","label":"Anbernic RG34XX-SP","knulli_soc":"h700","knulli_asset_device":"rg34xx-sp","supports_kmods":true,"doc":"devices/ANBERNIC_RG34XX_SP.md"}')
           fi
           if [[ "$SEL_TSP" == "true" ]]; then
-            entries+=('{"device":"trimui-smart-pro","label":"TrimUI Smart Pro","knulli_soc":"a133","knulli_asset_device":"trimui-smart-pro","supports_kmods":false,"doc":"TRIMUI_SMART_PRO.md"}')
+            entries+=('{"device":"trimui-smart-pro","label":"TrimUI Smart Pro","knulli_soc":"a133","knulli_asset_device":"trimui-smart-pro","supports_kmods":true,"doc":"TRIMUI_SMART_PRO.md"}')
           fi
           if [[ "$SEL_TSPS" == "true" ]]; then
             entries+=('{"device":"trimui-smart-pro-s","label":"TrimUI Smart Pro S","knulli_soc":"t527","knulli_asset_device":"trimui-smart-pro-s","supports_kmods":true,"doc":"TRIMUI_SMART_PRO_S.md"}')
@@ -179,7 +179,7 @@ jobs:
           df -h / | tail -1
           python3 -I tools/knulli_tool.py download --url "$url" --output "$compressed"
           gzip -dc "$compressed" > "$image"
-          sudo DEBUG=1 bash tools/grab_kmods.sh "$image" "$PWD/kmods"
+          sudo DEBUG=1 DEVICE="$DEVICE" bash tools/grab_kmods.sh "$image" "$PWD/kmods"
           sudo chown -R "$(id -u):$(id -g)" kmods
           echo "KMODS_DIR=$PWD/kmods" >> "$GITHUB_ENV"
 

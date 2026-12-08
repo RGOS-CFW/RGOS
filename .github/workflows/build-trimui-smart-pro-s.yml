@@ -78,7 +78,7 @@ jobs:
           python3 -I tools/knulli_tool.py download --url "$url" --output "$compressed"
           gzip -dc "$compressed" > "$img"
           ls -l "$img"
-          sudo DEBUG=1 bash tools/grab_kmods.sh "$img" "$PWD/kmods"
+          sudo DEBUG=1 DEVICE="$DEVICE" bash tools/grab_kmods.sh "$img" "$PWD/kmods"
           sudo chown -R "$(id -u):$(id -g)" kmods
           echo "KMODS_DIR=$PWD/kmods" >> "$GITHUB_ENV"
 
