@@ -16,6 +16,8 @@ gcc -w -DRGOS_DEVICE_RG35XXH -Idistributions/RGOS/src/common -o "$T/evpad" proje
 echo "== launcher: original input selftest =="
 gcc -DRGOS_SELFTEST -Wall -Idistributions/RGOS/src/common -o "$T/self" work/rgos-frontend/launcher.c -lm 2>/dev/null
 "$T/self" input >/dev/null && echo "ok" || rc=1
+mkdir -p "$T/cfg-map"
+"$T/self" inputmap "$T/cfg-map" >/dev/null && echo "ok: input mapper config round-trip" || rc=1
 echo "== launcher: quit effect (static + CRT switch-off) keeps the panel layout, all rotations =="
 for r in 0 90 180 270; do
     "$T/self" $r > "$T/plain.ppm"; "$T/self" $r fx 0 > "$T/fx.ppm" 2>/dev/null

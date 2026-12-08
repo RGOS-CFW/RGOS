@@ -97,6 +97,20 @@ int main(void)
     abs_(ABS_Z, 255); abs_(ABS_Z, 0);
     expect("ABS_Z is L2 when the pad has a right stick", "1:138:1 1:138:0 ");
 
+    /* The first-boot mapper can swap physical button codes without changing RetroArch's virtual layout. */
+    evmap[0] = BTN_EAST; evmap[1] = BTN_SOUTH; /* swap the physical A/B positions */
+    key(BTN_SOUTH, 1); key(BTN_SOUTH, 0);
+    expect("calibrated button code", "1:131:1 1:131:0 ");
+    evmap[0] = BTN_SOUTH; evmap[1] = BTN_EAST;
+
+    /* The stick mapper can select a different source axis and reverse its polarity. */
+    ev_axis_map[0] = ABS_Y; ev_axis_sign[0] = -1;
+    abs_(ABS_Y, 4095);
+    expect("calibrated stick axis and polarity", "3:0:-32767 ");
+    ev_axis_map[0] = ABS_X; ev_axis_sign[0] = 1;
+    abs_(ABS_Y, 2048);
+    drain((char[256]){0}, 256);
+
     /* uin_release forgets everything */
     key(BTN_START, 1);
     uin_release();

@@ -31,7 +31,7 @@ Favorites and history are plain text files, `SHARE/config/favorites.txt` and
 ## Settings
 
 - **General**: timezone, 12-hour clock, brightness.
-- **Controller**: flip the X or Y axis of both sticks, and recalibrate the sticks.
+- **Controller**: run the button mapper again, flip the X or Y axis of both sticks, and recalibrate the sticks. On first boot, RG OS asks you to map every face, shoulder, trigger, Start/Select and D-pad control. The H700 mapper also learns the four analog stick axes; the TrimUI Smart Pro mapper learns the UART button-bit assignments and uses the existing stick calibration.
 - **Customizability**: **Color scheme** — Midnight (default), Daylight, Forest, Sunset, Violet or Mono. A or R = next, L = previous; it applies immediately.
   - **Joystick LEDs** (Smart Pro only): White (default), Red, Orange, Yellow, Green, Cyan, Blue, Purple, Pink or Off. A or R = next, L = previous; it applies immediately and is remembered.
   - **Home layout**: choose how many buttons sit in a row (2, 3 or 4; L/R or A), show or hide each home button (A) and reorder them (L = up, R = down). **Settings** can't be hidden, so you can always get back here. **Reset layout** restores the default.
@@ -41,7 +41,7 @@ Favorites and history are plain text files, `SHARE/config/favorites.txt` and
   `SHARE/config/wifi.conf`. The Wi-Fi driver is bundled for the Smart Pro; if it cannot start, the
   status line says why and `SHARE/logs/wifi.log` has details.
 
-Settings are saved on the SHARE partition, so they survive restarts.
+Settings and controller mappings are saved in `SHARE/config/rgos.cfg`, so they survive restarts and OS updates that preserve SHARE. The first-boot mapper starts after SHARE is mounted and the controller is detected.
 
 ## Cores
 
