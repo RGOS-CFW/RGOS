@@ -75,6 +75,11 @@
 #          FRONTEND_URL=...         rgos-frontend repo to clone (default https://github.com/RGOS-CFW/rgos-frontend.git)
 #          FRONTEND_REF=main        rgos-frontend branch/tag/commit to build
 #          FRONTEND_DIR=...         use a local rgos-frontend checkout instead of cloning
+#          FULL_REBUILD=1           ignore any cached Buildroot output and rebuild everything from scratch.
+#                                   By default $WORK/br-out, $WORK/retroarch-src and $WORK/rgos-frontend are kept
+#                                   between runs (CI caches them) and only what changed is rebuilt; the cached
+#                                   output is discarded automatically when the Buildroot version, defconfig,
+#                                   device profile or checkout path differ from the run that produced it.
 #          WORK=./work OUT=./out
 #
 set -euo pipefail
@@ -166,17 +171,29 @@ check_deps() {
 # sources, generated from here-docs so build.sh stays self-contained
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
+# sync_tree <from> <to>: make <to> match <from> by content. Files that did not change are left alone, so
+# they keep their old mtime and make/Buildroot's rsync do not see them as modified; changed files get a
+# fresh mtime. A plain re-clone would stamp every file "now" and force a full recompile every run.
+sync_tree() {
+    mkdir -p "$2"
+    rsync -rlpc --delete --exclude .git "$1/" "$2/"
+}
+
 fetch_sources() {
     log "Fetching the RG OS frontend"
     bash "$ROOT/scripts/fetch-frontend.sh" "$FRONTEND_SRC"
     log "Fetching RetroArch ($RA_REF)"
-    rm -rf "$RA_SRC"
-    mkdir -p "$RA_SRC"
-    git -C "$RA_SRC" init -q
-    git -C "$RA_SRC" fetch -q --depth 1 "$RA_URL" "$RA_REF"
-    git -C "$RA_SRC" checkout -q FETCH_HEAD
-    cp "$ROOT/distributions/RGOS/src/retroarch/rgos_gfx.c" "$RA_SRC/gfx/drivers/rgos_gfx.c"
-    python3 -I "$ROOT/distributions/RGOS/src/retroarch/patch_retroarch.py" "$RA_SRC"
+    local stage="$WORK/retroarch-stage"
+    rm -rf "$stage"
+    mkdir -p "$stage"
+    git -C "$stage" init -q
+    git -C "$stage" fetch -q --depth 1 "$RA_URL" "$RA_REF"
+    git -C "$stage" checkout -q FETCH_HEAD
+    cp "$ROOT/distributions/RGOS/src/retroarch/rgos_gfx.c" "$stage/gfx/drivers/rgos_gfx.c"
+    python3 -I "$ROOT/distributions/RGOS/src/retroarch/patch_retroarch.py" "$stage"
+    [[ "${FULL_REBUILD:-0}" == 1 ]] && rm -rf "$RA_SRC"
+    sync_tree "$stage" "$RA_SRC"
+    rm -rf "$stage"
     mkdir -p "$GEN"
     python3 -I "$TOOLS/gen_upcase.py" "$GEN/upcase.h"
 }
@@ -198,6 +215,27 @@ write_buildroot_external() {
     printf '#define %s 1\n' "${RGOS_DEFS#-D}" > "$EXT/device_profile.h"
 }
 
+# Everything that makes cached Buildroot output unusable. Buildroot does not track config changes, and
+# host/ holds absolute paths, so any difference here means "start from scratch".
+buildroot_fingerprint() {
+    {
+        echo "schema=1 arch=$(uname -m) root=$ROOT"
+        echo "buildroot=$BUILDROOT_VERSION defconfig=$BUILDROOT_DEFCONFIG defs=$RGOS_DEFS"
+        sha256sum "$ROOT/config/buildroot/$BUILDROOT_DEFCONFIG"
+        (cd "$ROOT/projects/RGOS/buildroot" && find . -type f | sort | xargs sha256sum)
+    } | sha256sum | cut -d' ' -f1
+}
+
+# RetroArch is configured once and then built incrementally; a different pin, patch or configure line
+# needs a clean RetroArch build tree.
+retroarch_fingerprint() {
+    {
+        echo "ref=$RA_REF url=$RA_URL"
+        sha256sum "$ROOT/distributions/RGOS/src/retroarch/patch_retroarch.py" \
+                  "$ROOT/packages/rgos/rgos-retroarch/rgos-retroarch.mk"
+    } | sha256sum | cut -d' ' -f1
+}
+
 build_buildroot() {
     log "Building the RG OS userland with Buildroot $BUILDROOT_VERSION ($BUILDROOT_DEFCONFIG)"
     local tb="$WORK/dl/buildroot-${BUILDROOT_VERSION}.tar.xz"
@@ -206,7 +244,26 @@ build_buildroot() {
     if [[ -n "$BUILDROOT_SHA256" ]]; then
         echo "$BUILDROOT_SHA256  $tb" | sha256sum -c - || die "Buildroot tarball checksum mismatch"
     fi
-    rm -rf "$BR_SRC" "$BR_OUT"
+
+    local fp ra_fp incremental=0 stale_ra=0
+    fp="$(buildroot_fingerprint)"
+    ra_fp="$(retroarch_fingerprint)"
+    if [[ "${FULL_REBUILD:-0}" == 1 ]]; then
+        log "FULL_REBUILD=1: discarding cached Buildroot output"
+    elif [[ -f "$BR_OUT/.rgos-fingerprint" && -f "$BR_OUT/.config" && "$(cat "$BR_OUT/.rgos-fingerprint")" == "$fp" ]]; then
+        incremental=1
+        [[ "$(cat "$BR_OUT/.rgos-ra-fingerprint" 2>/dev/null || true)" == "$ra_fp" ]] || stale_ra=1
+        log "Reusing cached Buildroot output: incremental build"
+    elif [[ -d "$BR_OUT" ]]; then
+        log "Cached Buildroot output does not match this configuration: full build"
+    fi
+    ((incremental)) || rm -rf "$BR_OUT"
+    mkdir -p "$BR_OUT"
+    echo "$fp" > "$BR_OUT/.rgos-fingerprint"
+    echo "$ra_fp" > "$BR_OUT/.rgos-ra-fingerprint"
+
+    # The Buildroot source tree is cheap to unpack; the build state lives in $BR_OUT.
+    rm -rf "$BR_SRC"
     mkdir -p "$BR_SRC"
     tar -xf "$tb" -C "$BR_SRC" --strip-components=1
     export BR2_DL_DIR="${BR2_DL_DIR:-$WORK/dl}"
@@ -214,6 +271,17 @@ build_buildroot() {
                 "RGOS_SRC=$ROOT/distributions/RGOS/src" "RGOS_FRONTEND_SRC=$FRONTEND_SRC" "RGOS_GEN=$GEN" "RGOS_RA_SRC=$RA_SRC"
                 "RGOS_DEFS=$RGOS_DEFS")
     make "${args[@]}" rgos_defconfig
+    if ((incremental)); then
+        # Buildroot rsyncs a local-source package once and never looks at it again, so edits to our own
+        # packages would be ignored. "-rebuild" re-runs that rsync (only changed files are copied, so make
+        # only recompiles those) and the build + install steps. The three RG OS packages are cheap to
+        # re-link; every third-party package (toolchain, openssl, curl, wpa_supplicant, ...) is reused.
+        ((stale_ra)) && make "${args[@]}" rgos-retroarch-dirclean
+        local pkg
+        for pkg in rgos-init rgos-launcher rgos-retroarch; do
+            make "${args[@]}" "${pkg}-rebuild"
+        done
+    fi
     make "${args[@]}"
     local f
     for f in opt/rgos/init opt/rgos/bin/rgos-launcher opt/rgos/bin/retroarch opt/rgos/etc/retroarch.cfg; do
@@ -286,7 +354,7 @@ stage_cores() {
     log "Downloading the libretro buildbot cores (preinstalled on the first launch)"
     local base="${CORES_URL:-https://buildbot.libretro.com/nightly/linux/aarch64/latest/}"
     [[ "$base" == */ ]] || base="$base/"
-    local cache="$WORK/dl/cores" out="$ROOTFS/cores-pre"
+    local cache="$WORK/cores-dl" out="$ROOTFS/cores-pre"   # not under dl/: nightly cores are always re-downloaded
     rm -rf "$cache" "$out"
     mkdir -p "$cache" "$out"
 
