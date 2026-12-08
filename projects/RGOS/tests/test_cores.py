@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cores come from the buildbot at build time and are preinstalled on first launch; the Core Installer is in the launcher."""
+"""Cores come from the buildbot at build time and are preinstalled on first launch; the launcher has no core installer."""
 import pathlib, re, subprocess, sys, tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 bad = 0
@@ -22,13 +22,13 @@ for f in ["config/buildroot/rgos_defconfig", "config/buildroot/rgos_tsps_defconf
     t = (ROOT / f).read_text()
     check(all(k in t for k in ["WPA_SUPPLICANT=y", "DHCPCD=y", "LIBCURL_CURL=y", "CA_CERTIFICATES=y", "UNZIP=y"]), f + " has the Wi-Fi tools")
 check("Connectivity" in launcher and "SC_CONN" in launcher, "Settings has a Connectivity group")
-check("HB_CORES" in launcher and "SC_CORES" in launcher, "Core Installer screen exists")
+check("HB_CORES" not in launcher and "SC_CORES" not in launcher and "core_download" not in launcher, "no Core Installer screen")
 with tempfile.TemporaryDirectory() as t:
     exe = t + "/self"
     subprocess.run(["gcc", "-w", "-DRGOS_SELFTEST", "-I" + str(ROOT / "distributions/RGOS/src/common"), "-o", exe,
                     str(ROOT / "distributions/RGOS/src/launcher/launcher.c"), "-lm"], check=True)
     r = subprocess.run([exe, "cores", t + "/share"], capture_output=True, text=True)
-    check(r.returncode == 0 and "FAIL" not in r.stdout, "core installer self-test")
+    check(r.returncode == 0 and "FAIL" not in r.stdout, "core table self-test")
     r = subprocess.run([exe, "wifi", t + "/wifi"], capture_output=True, text=True)
-    check(r.returncode == 0 and "FAIL" not in r.stdout, "Wi-Fi / download self-test")
+    check(r.returncode == 0 and "FAIL" not in r.stdout, "Wi-Fi self-test")
 sys.exit(1 if bad else 0)

@@ -34,7 +34,7 @@ gcc -Wall -I"$T" -o "$T/gfx_t" "$T/gfx/drivers/rgos_gfx.c" projects/RGOS/tests/t
 echo "== share.c: first-boot SHARE partition (S + A133 layouts) =="
 python3 projects/RGOS/tests/test_share.py | tail -4 || rc=1
 python3 projects/RGOS/tests/test_share.py >/dev/null || rc=1
-echo "== core installer (no cores in the image) =="
+echo "== cores (preinstalled from the payload, no installer screen) =="
 python3 projects/RGOS/tests/test_cores.py | tail -3 || rc=1
 python3 projects/RGOS/tests/test_cores.py >/dev/null || rc=1
 echo "== kernel modules (KMODS_DIR) + compact layout =="

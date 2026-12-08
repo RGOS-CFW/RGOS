@@ -12,11 +12,11 @@ space of the SD card on first boot. It shows up as a normal drive on any PC.
 | `bios/` | BIOS and system files the cores need (RetroArch `system_directory`) |
 | `saves/` | In-game saves |
 | `states/` | Save states |
-| `cores/` | Installed libretro cores; `cores/install/` holds packages waiting to be installed |
-| `config/` | Launcher settings (`rgos.cfg`), `favorites.txt`, `history.txt`, `wifi.conf` and optional `cores.url` |
+| `cores/` | Installed libretro cores (preinstalled from the image on first launch); `cores/install/` is scratch space for that step |
+| `config/` | Launcher settings (`rgos.cfg`), `favorites.txt`, `history.txt` and `wifi.conf` |
 | `logs/` | `rgos.log`, `retroarch.log` and `wifi.log`, useful for bug reports |
 
-A system's core must be installed (**Cores** on the home screen). Only systems that have at least one game in their folder appear in the Games menu.
+A system's core must be present in `cores/` (it is preinstalled on first launch). Only systems that have at least one game in their folder appear in the Games menu.
 
 ## Systems
 

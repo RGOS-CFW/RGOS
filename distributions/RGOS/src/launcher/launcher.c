@@ -547,7 +547,7 @@ static void fit_text(char *s, size_t cap, int ft, int maxw)
 }
 
 /* ---- icons: boolean shapes in a unit box (u,v in -0.5..0.5, v down), 3x3 supersampled ---- */
-enum { I_GAMES, I_SETTINGS, I_RESTART, I_POWER, I_STAR, I_CLOCK, I_CORES, NICON };
+enum { I_GAMES, I_SETTINGS, I_RESTART, I_POWER, I_STAR, I_CLOCK, NICON };
 
 static int in_tri(float px, float py, float ax, float ay, float bx, float by, float cx, float cy)
 {
@@ -630,11 +630,6 @@ static int icon_in(int kind, float u, float v)
         if (in_ring(u, v, 0.37f, 0.10f)) return 1;
         if (u > -0.05f && u < 0.05f && v > -0.26f && v < 0.05f) return 1;
         return v > -0.05f && v < 0.05f && u > -0.05f && u < 0.21f;
-    case I_CORES:                                                   /* download arrow into a tray */
-        if (u > -0.07f && u < 0.07f && v > -0.42f && v < -0.02f) return 1;                      /* shaft */
-        if (in_tri(u, v, -0.24f, -0.04f, 0.24f, -0.04f, 0.0f, 0.24f)) return 1;                /* head */
-        if (v > 0.30f && v < 0.42f && u > -0.42f && u < 0.42f) return 1;                       /* tray floor */
-        return v > 0.10f && v < 0.42f && ((u > -0.42f && u < -0.30f) || (u > 0.30f && u < 0.42f));
     }
     return 0;
 }
@@ -673,10 +668,10 @@ static void icon(int kind, int cx, int cy, int sz, rgb fg, rgb bg)
 }
 
 /* ---- launcher UI ---- */
-enum { SC_HOME, SC_GAMES, SC_SETTINGS, SC_ROMS, SC_SPLASH, SC_GENERAL, SC_TZ, SC_FAV, SC_HIST, SC_CONTROLLER, SC_CUSTOM, SC_HOMELAYOUT, SC_CORES, SC_CONN, SC_WIFI, SC_PASS };
-enum { HB_GAMES, HB_FAV, HB_HIST, HB_CORES, HB_SETTINGS, HB_RESTART, HB_POWER, NBTN };   /* home buttons, row by row */
-static const char *const BTN_LABEL[NBTN] = {"Games", "Favorites", "History", "Cores", "Settings", "Restart", "Power off"};
-static const int BTN_ICON[NBTN] = {I_GAMES, I_STAR, I_CLOCK, I_CORES, I_SETTINGS, I_RESTART, I_POWER};
+enum { SC_HOME, SC_GAMES, SC_SETTINGS, SC_ROMS, SC_SPLASH, SC_GENERAL, SC_TZ, SC_FAV, SC_HIST, SC_CONTROLLER, SC_CUSTOM, SC_HOMELAYOUT, SC_CONN, SC_WIFI, SC_PASS };
+enum { HB_GAMES, HB_FAV, HB_HIST, HB_SETTINGS, HB_RESTART, HB_POWER, NBTN };   /* home buttons, row by row */
+static const char *const BTN_LABEL[NBTN] = {"Games", "Favorites", "History", "Settings", "Restart", "Power off"};
+static const int BTN_ICON[NBTN] = {I_GAMES, I_STAR, I_CLOCK, I_SETTINGS, I_RESTART, I_POWER};
 
 /* Home layout (Settings > Customizability > Home layout): which buttons show, in which order, and how many per row.
  * home_order is a permutation of the button ids, home_hidden a bit mask by button id (Settings can never be hidden),
@@ -684,7 +679,7 @@ static const int BTN_ICON[NBTN] = {I_GAMES, I_STAR, I_CLOCK, I_CORES, I_SETTINGS
 #define HOME_COLS_MIN 2
 #define HOME_COLS_MAX 4
 #define HOME_COLS_DEF 3
-static int home_order[NBTN] = {HB_GAMES, HB_FAV, HB_HIST, HB_CORES, HB_SETTINGS, HB_RESTART, HB_POWER};
+static int home_order[NBTN] = {HB_GAMES, HB_FAV, HB_HIST, HB_SETTINGS, HB_RESTART, HB_POWER};
 static unsigned home_hidden;
 static int home_cols = HOME_COLS_DEF;
 static int hv[NBTN], hv_n;
@@ -702,7 +697,7 @@ static int home_pos(int b)                                /* position of button 
 }
 static void home_reset(void)
 {
-    static const int def[NBTN] = {HB_GAMES, HB_FAV, HB_HIST, HB_CORES, HB_SETTINGS, HB_RESTART, HB_POWER};
+    static const int def[NBTN] = {HB_GAMES, HB_FAV, HB_HIST, HB_SETTINGS, HB_RESTART, HB_POWER};
     memcpy(home_order, def, sizeof home_order);
     home_hidden = 0;
     home_cols = HOME_COLS_DEF;
@@ -876,7 +871,7 @@ static void draw_toast(int cy, const char *msg)
  * ROMs live on the exFAT "SHARE" partition, mounted at /share: /share/roms/<dir>/<file>. */
 struct sysdef { const char *name, *dir, *core, *exts, *aspect; };
 static const struct sysdef SYSTEMS[] = {
-    /* name, rom folder, libretro core file (installed by the Core Installer into <SHARE>/cores), extensions, display aspect ratio */
+    /* name, rom folder, libretro core file (preinstalled into <SHARE>/cores), extensions, display aspect ratio */
     {"NES", "nes", "fceumm_libretro.so", ".nes .fds .unf .unif .zip", "1.3333"},
     {"Atari 2600", "atari2600", "stella2014_libretro.so", ".a26 .bin .zip", "1.3333"},
     {"Atari 5200", "atari5200", "a5200_libretro.so", ".a52 .bin .car .zip", "1.3333"},
@@ -2068,17 +2063,6 @@ static void wifi_forget(void)
     wifi_ssid[0] = wifi_ip[0] = 0;
     snprintf(status_msg, sizeof status_msg, "Network forgotten");
 }
-static int wifi_online(void)                              /* connected with an address; also makes DNS work */
-{
-    if (!wifi_status()) return 0;
-    FILE *f = fopen("/etc/resolv.conf", "r");
-    int have = 0;
-    char l[120];
-    while (f && fgets(l, sizeof l, f)) have |= !strncmp(l, "nameserver", 10);
-    if (f) fclose(f);
-    if (!have && (f = fopen("/etc/resolv.conf", "w"))) { fputs("nameserver 1.1.1.1\nnameserver 8.8.8.8\n", f); fclose(f); }
-    return 1;
-}
 
 /* ---- on-screen keyboard for the Wi-Fi password ---- */
 static const char *const KB_PAGE[3][4] = {
@@ -2135,11 +2119,10 @@ static void ap_row(int i, struct row *r)
 }
 #define NCONN 3
 
-/* ---- Core Installer ----
+/* ---- Cores ----
  * The image ships the libretro buildbot cores as .zip packages inside the payload; the first launcher start with SHARE
- * mounted installs them (cores_preinstall). A core is a prebuilt aarch64 libretro .so; the Core Installer copies the ones the
- * launcher supports from <SHARE>/cores/install/ into <SHARE>/cores/, where games are started from. Only cores that
- * belong to a system in SYSTEMS[] are listed, anything else dropped into the folder is ignored. */
+ * mounted installs them (cores_preinstall) into <SHARE>/cores/, where games are started from. A core is a prebuilt aarch64
+ * libretro .so. Only cores that belong to a system in SYSTEMS[] are listed in CORES[]. */
 struct coredef { const char *file, *name; };
 static const struct coredef CORES[] = {
     {"fceumm_libretro.so", "FCEUmm (NES)"},
@@ -2165,9 +2148,7 @@ static const struct coredef CORES[] = {
     {"pcsx_rearmed_libretro.so", "PCSX-ReARMed (PlayStation)"},
 };
 #define NCORES ((int)(sizeof CORES / sizeof CORES[0]))
-enum { CS_NONE, CS_READY, CS_BAD };                       /* package in cores/install/: absent, usable, not an aarch64 ELF */
 static const char *cores_dir = SHARE_MNT "/cores";        /* test hook */
-static int cores_sel, cores_top;
 
 static void core_path(const char *file, char *out, size_t cap) { snprintf(out, cap, "%s/%s", cores_dir, file); }
 static void core_pkg_path(const char *file, char *out, size_t cap) { snprintf(out, cap, "%s/install/%s", cores_dir, file); }
@@ -2181,117 +2162,12 @@ static int core_elf_ok(const char *path)                  /* little-endian 64-bi
     fclose(f);
     return n == sizeof h && !memcmp(h, "\177ELF", 4) && h[4] == 2 && h[5] == 1 && h[18] == 183 && h[19] == 0;
 }
-static int core_pkg_state(int i)
-{
-    char p[200];
-    core_pkg_path(CORES[i].file, p, sizeof p);
-    if (access(p, R_OK)) return CS_NONE;
-    return core_elf_ok(p) ? CS_READY : CS_BAD;
-}
-static int core_install(int i)                            /* 0 = installed, -1 = failed (status_msg says why) */
-{
-    char src[200], dst[200], tmp[210], buf[65536];
-    core_pkg_path(CORES[i].file, src, sizeof src);
-    core_path(CORES[i].file, dst, sizeof dst);
-    snprintf(tmp, sizeof tmp, "%s.part", dst);
-    if (core_pkg_state(i) != CS_READY) {
-        snprintf(status_msg, sizeof status_msg, core_pkg_state(i) == CS_BAD ? "%s is not an aarch64 core" : "Put %s in cores/install",
-                 CORES[i].file);
-        return -1;
-    }
-    mkdir(cores_dir, 0777);
-    FILE *in = fopen(src, "rb"), *out = fopen(tmp, "wb");
-    int ok = in && out;
-    size_t n;
-    while (ok && (n = fread(buf, 1, sizeof buf, in)) > 0) ok = fwrite(buf, 1, n, out) == n;
-    if (in) { ok = ok && !ferror(in); fclose(in); }
-    if (out) { ok = fflush(out) == 0 && ok; ok = fsync(fileno(out)) == 0 && ok; ok = fclose(out) == 0 && ok; }
-    if (ok) { chmod(tmp, 0755); ok = rename(tmp, dst) == 0; }
-    if (!ok) {
-        unlink(tmp);
-        snprintf(status_msg, sizeof status_msg, "Install failed: %s", strerror(errno));
-        return -1;
-    }
-    snprintf(status_msg, sizeof status_msg, "Installed %s", CORES[i].name);
-    return 0;
-}
-static int core_remove(int i)
-{
-    char p[200];
-    core_path(CORES[i].file, p, sizeof p);
-    if (unlink(p)) { snprintf(status_msg, sizeof status_msg, "%s is not installed", CORES[i].name); return -1; }
-    snprintf(status_msg, sizeof status_msg, "Removed %s", CORES[i].name);
-    return 0;
-}
-
-/* Downloads <base><core>_libretro.so.zip over Wi-Fi into cores/install/ (base: first line of <SHARE>/config/cores.url,
- * default below) and unpacks it; core_install() then validates and installs it. */
-#define CORE_URL_DEFAULT "https://buildbot.libretro.com/nightly/linux/aarch64/latest/"
-static void core_base_url(char *out, size_t cap)
-{
-    char path[200];
-    snprintf(path, sizeof path, "%s/cores.url", wifi_cfg_dir);
-    snprintf(out, cap, "%s", CORE_URL_DEFAULT);
-    FILE *f = fopen(path, "r");
-    if (f) {
-        char l[300];
-        if (fgets(l, sizeof l, f)) {
-            l[strcspn(l, "\r\n \t")] = 0;
-            if (!strncmp(l, "https://", 8) || !strncmp(l, "http://", 7)) snprintf(out, cap, "%s", l);
-        }
-        fclose(f);
-    }
-    size_t n = strlen(out);
-    if (n && out[n - 1] != '/' && n + 1 < cap) strcat(out, "/");
-}
-static void core_make_dirs(void);
-static int core_download(int i)
-{
-    char base[320], url[420], zip[220], dir[200];
-    if (!wifi_online()) { snprintf(status_msg, sizeof status_msg, "Not online: connect in Settings > Connectivity"); return -1; }
-    core_make_dirs();
-    core_base_url(base, sizeof base);
-    snprintf(url, sizeof url, "%s%s.zip", base, CORES[i].file);
-    snprintf(zip, sizeof zip, "%s/install/%s.zip", cores_dir, CORES[i].file);
-    snprintf(dir, sizeof dir, "%s/install", cores_dir);
-    const char *const cu[] = {"/bin/curl", "-fsSL", "--retry", "2", "--connect-timeout", "20", "--cacert", CA_FILE, "-o", zip, url, NULL};
-    int r = run_cmd(cu, NULL, 0, 900);
-    if (r != 0) {
-        unlink(zip);
-        snprintf(status_msg, sizeof status_msg, r == 60 ? "Certificate error: is the clock right?" : r == 22 ? "Not found on the server" : "Download failed");
-        return -1;
-    }
-    const char *const uz[] = {"/bin/unzip", "-o", "-qq", zip, "-d", dir, NULL};
-    r = run_cmd(uz, NULL, 0, 120);
-    unlink(zip);
-    if (r != 0) { snprintf(status_msg, sizeof status_msg, "Could not unpack %s", CORES[i].file); return -1; }
-    return core_install(i);
-}
-static void cores_install_all(void)                       /* every core that has a usable package and is not installed yet */
-{
-    int done = 0, failed = 0;
-    for (int i = 0; i < NCORES; i++)
-        if (!core_installed(i)) {
-            if (core_pkg_state(i) == CS_READY ? core_install(i) == 0 : wifi_on && core_download(i) == 0) done++;
-            else if (core_pkg_state(i) == CS_READY || wifi_on) failed++;
-        }
-    snprintf(status_msg, sizeof status_msg, failed ? "Installed %d, %d failed" : done ? "Installed %d cores" : "Nothing new to install", done, failed);
-}
 static void core_make_dirs(void)
 {
     char p[200];
     mkdir(cores_dir, 0777);
     snprintf(p, sizeof p, "%s/install", cores_dir);
     mkdir(p, 0777);
-}
-static int core_for_row(int i) { return i - 1; }          /* row 0 = "Install all", rows 1.. = CORES[] */
-static void cores_row(int i, struct row *r)
-{
-    if (i == 0) { snprintf(r->label, sizeof r->label, "Install all (download missing)"); r->kind = RK_CHEV; return; }
-    int c = core_for_row(i);
-    snprintf(r->label, sizeof r->label, "%s", CORES[c].name);
-    snprintf(r->value, sizeof r->value, "%s", core_installed(c) ? "Installed" : core_pkg_state(c) == CS_READY ? "Ready" :
-             core_pkg_state(c) == CS_BAD ? "Bad file" : wifi_ip[0] ? "Download" : "Not installed");
 }
 #define NSET 4
 #define NCUST 2
@@ -2301,7 +2177,7 @@ static void cores_row(int i, struct row *r)
 
 /* how deep a screen is: moving to a deeper one slides in from the right, back to a shallower one from the left */
 static const int SC_DEPTH[] = {[SC_HOME] = 0, [SC_GAMES] = 1, [SC_SETTINGS] = 1, [SC_ROMS] = 2, [SC_SPLASH] = 0,
-                               [SC_GENERAL] = 2, [SC_TZ] = 3, [SC_FAV] = 1, [SC_HIST] = 1, [SC_CONTROLLER] = 2, [SC_CUSTOM] = 2, [SC_HOMELAYOUT] = 3, [SC_CORES] = 1, [SC_CONN] = 2, [SC_WIFI] = 3, [SC_PASS] = 4};
+                               [SC_GENERAL] = 2, [SC_TZ] = 3, [SC_FAV] = 1, [SC_HIST] = 1, [SC_CONTROLLER] = 2, [SC_CUSTOM] = 2, [SC_HOMELAYOUT] = 3, [SC_CONN] = 2, [SC_WIFI] = 3, [SC_PASS] = 4};
 
 __attribute__((unused)) static void ui_enter(int from, int to)                  /* a different screen is about to be drawn */
 {
@@ -2362,11 +2238,6 @@ static void draw_screen(int screen, int sel)
         char hint[] = "A=Type  B=Delete  X=Next layout";
         ftext_c(FT_SMALL, LW / 2, LH * 93 / 100, hint, C_DIM, bg_at(LH * 93 / 100));
         if (status_msg[0]) draw_toast(STATUS_CY, status_msg);
-        return;
-    }
-    if (screen == SC_CORES) {
-        draw_list(screen, "Core Installer", NCORES + 1, cores_sel, &cores_top, cores_row, "No cores", "A=Install/Download,X=Remove,B=Back");
-        draw_diag();
         return;
     }
     if (screen == SC_GENERAL) {
@@ -2885,18 +2756,6 @@ static int run_wifi_tests(const char *dir)
     const char *const sl[] = {"/bin/sleep", "5", NULL};
     long t0 = now_ms();
     bad += check(run_cmd(sl, NULL, 0, 1) == -1 && now_ms() - t0 < 3000, "run_cmd: timeout kills the child");
-    char u[320];
-    core_base_url(u, sizeof u);
-    bad += check(!strcmp(u, CORE_URL_DEFAULT), "download: default base URL");
-    snprintf(p, sizeof p, "%s/cores.url", dir);
-    FILE *f = fopen(p, "w"); fputs("https://example.org/arm64\n", f); fclose(f);
-    core_base_url(u, sizeof u);
-    bad += check(!strcmp(u, "https://example.org/arm64/"), "download: base URL from cores.url, slash added");
-    f = fopen(p, "w"); fputs("ftp://nope\n", f); fclose(f);
-    core_base_url(u, sizeof u);
-    bad += check(!strcmp(u, CORE_URL_DEFAULT), "download: non-http URL ignored");
-    wifi_on = 0; wifi_ip[0] = 0;
-    bad += check(core_download(0) < 0 && strstr(status_msg, "Not online"), "download: refused while offline");
     kb_reset("x"); kb_r = 1; kb_c = 0; kb_press(); kb_page = 1; kb_r = 2; kb_c = 3; kb_press();
     bad += check(!strcmp(kb_buf, "qF"), "keyboard: pages type lower and upper case");
     kb_r = 4; kb_c = 3; kb_press();
@@ -2927,24 +2786,15 @@ static int run_core_tests(const char *dir)
     }
     unsigned char elf[64] = "\177ELF"; elf[4] = 2; elf[5] = 1; elf[18] = 183;
     core_pkg_path("snes9x_libretro.so", p, sizeof p);
-    bad += check(core_pkg_state(8) == CS_NONE && !core_installed(8), "nothing installed or staged at first");
+    bad += check(!core_installed(8), "nothing installed at first");
     FILE *f = fopen(p, "wb"); fwrite(elf, 1, sizeof elf, f); fclose(f);
-    bad += check(core_pkg_state(8) == CS_READY, "aarch64 package is ready");
-    bad += check(core_install(8) == 0 && core_installed(8), "install copies the core");
-    core_path("snes9x_libretro.so", p, sizeof p);
-    bad += check(!access(p, X_OK), "installed core is executable");
-    core_pkg_path("fceumm_libretro.so", p, sizeof p);
+    bad += check(core_elf_ok(p), "aarch64 package is accepted");
     elf[18] = 62;                                         /* x86-64 */
     f = fopen(p, "wb"); fwrite(elf, 1, sizeof elf, f); fclose(f);
-    bad += check(core_pkg_state(0) == CS_BAD && core_install(0) < 0 && !core_installed(0), "non-aarch64 file is refused");
-    snprintf(b, sizeof b, "%s/install/not_a_system_libretro.so", dir);
-    f = fopen(b, "wb"); fwrite(elf, 1, sizeof elf, f); fclose(f);
-    elf[18] = 183;
-    core_pkg_path("gambatte_libretro.so", p, sizeof p);
+    bad += check(!core_elf_ok(p), "non-aarch64 file is refused");
+    core_path("snes9x_libretro.so", p, sizeof p);
     f = fopen(p, "wb"); fwrite(elf, 1, sizeof elf, f); fclose(f);
-    cores_install_all();
-    bad += check(core_installed(5) && !core_installed(0), "install all takes the good packages only");
-    bad += check(core_remove(8) == 0 && !core_installed(8) && core_remove(8) < 0, "remove deletes the installed core");
+    bad += check(core_installed(8) && !core_installed(0), "an installed core is detected");
     return bad;
 }
 static int run_list_tests(const char *dir)
@@ -3850,7 +3700,7 @@ fail:
 
 /* Preinstalled cores: build.sh packs the libretro buildbot packages into the payload (cores-pre/). The first launcher
  * start with SHARE mounted streams them to cores/install/, unpacks and moves them into cores/, then writes
- * cores/.preinstalled so the pass never runs again (a core removed in the Core Installer stays removed). */
+ * cores/.preinstalled so the pass never runs again (a core deleted from SHARE stays deleted). */
 static int cores_pre_done;
 static void cores_preinstall(void)
 {
@@ -4161,7 +4011,7 @@ static int launch_game(int s, const char *rom)
         return -1;
     }
     if (access("/bin/retroarch", X_OK) || access(core, R_OK)) {
-        snprintf(status_msg, sizeof status_msg, access("/bin/retroarch", X_OK) ? "RetroArch missing" : "Core not installed: use Core Installer");
+        snprintf(status_msg, sizeof status_msg, access("/bin/retroarch", X_OK) ? "RetroArch missing" : "Core not installed");
         glog("launch failed: /bin/retroarch %s, core %s %s", access("/bin/retroarch", X_OK) ? "missing/not executable" : "ok",
              core, access(core, R_OK) ? "missing/unreadable" : "ok");
         return -1;
@@ -4604,7 +4454,6 @@ int main(void)
                         if (hb == HB_FAV) { fav_sel = fav_top = 0; screen = SC_FAV; }
                         else { hist_sel = hist_top = 0; screen = SC_HIST; }
                     }
-                    else if (hb == HB_CORES) { status_msg[0] = 0; share_try_mount(); if (share_mounted) core_make_dirs(); wifi_resume(); wifi_status(); cores_sel = cores_top = 0; screen = SC_CORES; }
                     else if (hb == HB_SETTINGS) { status_msg[0] = 0; tz_sync(); screen = SC_SETTINGS; }
                     else {
                         int off = (hb == HB_POWER);
@@ -4703,19 +4552,6 @@ int main(void)
                     if (r == 1) { draw_msg("Connecting..."); present(1); wifi_connect(kb_ssid, kb_buf); kb_buf[0] = 0; screen = SC_CONN; }
                     else if (r == 2) { kb_buf[0] = 0; screen = SC_WIFI; }
                 } else kb_move(k);
-            } else if (screen == SC_CORES) {
-                if (k == K_UP) cores_sel = (cores_sel + NCORES) % (NCORES + 1);
-                else if (k == K_DOWN) cores_sel = (cores_sel + 1) % (NCORES + 1);
-                else if (k == K_LEFT) cores_sel = cores_sel >= 10 ? cores_sel - 10 : 0;
-                else if (k == K_RIGHT) cores_sel = cores_sel + 10 <= NCORES ? cores_sel + 10 : NCORES;
-                else if (k == K_A && !share_mounted) snprintf(status_msg, sizeof status_msg, "SHARE partition not mounted");
-                else if (k == K_A) { status_msg[0] = 0; if (cores_sel == 0) cores_install_all(); else {
-                    int c = core_for_row(cores_sel);
-                    if (core_pkg_state(c) == CS_READY) core_install(c);
-                    else { draw_msg("Downloading..."); present(1); core_download(c); }
-                } }
-                else if (k == K_FAV && cores_sel > 0) { status_msg[0] = 0; core_remove(core_for_row(cores_sel)); }
-                else if (k == K_B) { status_msg[0] = 0; sel = home_pos(HB_CORES); screen = SC_HOME; }
             } else if (screen == SC_SETTINGS) {
                 if (k == K_UP) set_sel = (set_sel + NSET - 1) % NSET;
                 else if (k == K_DOWN) set_sel = (set_sel + 1) % NSET;

@@ -26,7 +26,7 @@
 #   * RetroArch (rgos fb driver) built from source and packed into a payload together with the few glibc/libstdc++ libraries
 #     that prebuilt cores need (/bin/retroarch, /lib, /etc/retroarch.cfg). The libretro buildbot aarch64 cores are downloaded at
 #     build time and ride in the payload as their original .zip packages (cores-pre/); the first launcher start installs
-#     them to SHARE/cores/ (PREINSTALL_CORES=0 skips this; the Core Installer app can still fetch/copy cores).
+#     them to SHARE/cores/ (PREINSTALL_CORES=0 skips this).
 #     pad is mirrored into a uinput gamepad while a game runs. Games menu: pick a system, then a
 #     game from /share/roms/<system>/ on the SHARE partition (NES: roms/nes). Select+Start quits.
 #     The payload is far too big for Knulli's 15 MiB boot partition (the kernel alone is
@@ -226,7 +226,7 @@ stage_rootfs() {
     rm -rf "$ROOTFS"
     mkdir -p "$ROOTFS/bin" "$ROOTFS/lib" "$ROOTFS/etc"
     cp "$T/opt/rgos/bin/retroarch" "$ROOTFS/bin/retroarch"
-    # Wi-Fi + core download tools used by the launcher (Settings > Connectivity, Cores): they run from the payload
+    # Wi-Fi + core download tools used by the launcher (Settings > Connectivity): they run from the payload
     local tool tp
     for tool in wpa_supplicant wpa_cli dhcpcd curl unzip; do
         tp="$(find "$T/usr/sbin" "$T/usr/bin" "$T/sbin" "$T/bin" -maxdepth 1 -name "$tool" 2>/dev/null | head -n1 || true)"
@@ -246,7 +246,7 @@ stage_rootfs() {
     local need lib path
     need="$(readelf -d "$ROOTFS"/bin/* |
             sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | sort -u)"
-    # prebuilt cores installed later by the Core Installer need the C/C++ runtime, whether RetroArch links it or not
+    # prebuilt cores need the C/C++ runtime, whether RetroArch links it or not
     need="$need"$'\n'"libstdc++.so.6"$'\n'"libm.so.6"$'\n'"libdl.so.2"$'\n'"libpthread.so.0"$'\n'"librt.so.1"
     need="$need"$'\n'"ld-linux-aarch64.so.1"$'\n'"libgcc_s.so.1"
     # stage each library and (recursively) the libraries it needs
@@ -274,7 +274,7 @@ stage_rootfs() {
 
 stage_cores() {
     if [[ "${PREINSTALL_CORES:-1}" != 1 ]]; then
-        echo "PREINSTALL_CORES=0: no cores in the image (use the Core Installer on the device)" >&2
+        echo "PREINSTALL_CORES=0: no cores in the image" >&2
         return 0
     fi
     log "Downloading the libretro buildbot cores (preinstalled on the first launch)"
@@ -295,7 +295,7 @@ stage_cores() {
             if [[ "${hdr:0:8}" == 7f454c46 && "${hdr:8:2}" == 02 && "${hdr:36:2}" == b7 ]]; then ok=$((ok + 1)); continue; fi
             echo "warning: $c from $base is not an aarch64 ELF; skipped" >&2
         else
-            echo "warning: could not download $base$c.zip; skipped (install it later with the Core Installer)" >&2
+            echo "warning: could not download $base$c.zip; skipped" >&2
         fi
         rm -f "$cache/$c.zip"
     done
@@ -306,7 +306,7 @@ stage_cores() {
     while read -r sz c; do
         c="${c##*/}"
         if ((used + sz > budget)); then
-            echo "warning: $c ($sz B) does not fit the payload area; left out (install it later with the Core Installer)" >&2
+            echo "warning: $c ($sz B) does not fit the payload area; left out" >&2
             continue
         fi
         cp "$cache/$c" "$out/$c"

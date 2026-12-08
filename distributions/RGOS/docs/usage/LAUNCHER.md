@@ -16,7 +16,7 @@ RetroArch's in-game menu also has a **Quit game** entry.
 
 ## Home screen
 
-Seven buttons, three per row by default: **Games**, **Favorites**, **History**, **Cores**,
+Six buttons, three per row by default: **Games**, **Favorites**, **History**,
 **Settings**, **Restart** and **Power off**.
 
 - **Games**: pick a system, then a game. Systems without games are hidden. Cover art
@@ -24,7 +24,6 @@ Seven buttons, three per row by default: **Games**, **Favorites**, **History**, 
 - **Favorites**: games you starred with X. Kept sorted by system, then name.
 - **History**: the last 30 distinct games you played, newest first.
 
-- **Cores**: the Core Installer, see below.
 
 Favorites and history are plain text files, `SHARE/config/favorites.txt` and
 `history.txt`, with one `<rom folder>/<file name>` per line. You can edit them on a PC.
@@ -43,19 +42,11 @@ Favorites and history are plain text files, `SHARE/config/favorites.txt` and
 
 Settings are saved on the SHARE partition, so they survive restarts.
 
-## Core Installer
+## Cores
 
-**Cores** lists a core for every supported system with its state: *Installed*, *Ready* (a valid
-package is in `SHARE/cores/install/`), *Download* (not installed, online), *Not installed* or *Bad file*
-(not an aarch64 libretro core). **A** installs or downloads, **X** removes, and the first row
-**Install all (download missing)** fetches everything missing.
-
-- The cores shipped in the image (libretro buildbot packages) are installed once, the first time the
-  launcher runs with SHARE mounted. A core you remove stays removed.
-- Downloads use `https://buildbot.libretro.com/nightly/linux/aarch64/latest/`; put another base URL
-  on the first line of `SHARE/config/cores.url` to use a mirror.
-- Offline: copy an aarch64 `<core>_libretro.so` into `SHARE/cores/install/` and install it here.
-- Downloads need a correct clock (*Certificate error: is the clock right?*).
+The cores shipped in the image (libretro buildbot packages) are installed once, the first time the
+launcher runs with SHARE mounted. There is no on-device installer: a core you delete from
+`SHARE/cores/` stays deleted, and a core is only added by building the image with it.
 
 ## Troubleshooting
 
@@ -63,6 +54,6 @@ package is in `SHARE/cores/install/`), *Download* (not installed, online), *Not 
   not the one RG OS was flashed to. See the device page for first-boot details.
 - **A game does not appear**: check the folder name and extension against
   [SYSTEMS_AND_ROMS.md](../games/SYSTEMS_AND_ROMS.md).
-- **"Core not installed: use Core Installer"**: install the system's core from **Cores**.
+- **"Core not installed"**: the system's core is missing from `SHARE/cores/`. It is installed on the first launch after flashing; if you deleted it, reflash or copy the aarch64 `<core>_libretro.so` back into `SHARE/cores/`.
 - **A game starts and returns immediately**: read `SHARE/logs/retroarch.log`; a missing
   BIOS or wrong ROM-set version is the usual cause.

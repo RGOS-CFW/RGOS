@@ -40,7 +40,7 @@ at). Put the card in the Smart Pro and power on.
 
 ## First boot
 
-1. A RG OS splash shows for about 5 seconds, then the home screen: **Games**, **Favorites**, **History**, **Cores**, **Settings**,
+1. A RG OS splash shows for about 5 seconds, then the home screen: **Games**, **Favorites**, **History**, **Settings**,
    **Restart** and **Power off**. A clock is shown in the top left.
 2. On the first boot only, `/init` creates an empty exFAT partition named **SHARE** in the space
    behind the shrunk Knulli partitions (`boot-resource` and `userdata` are cut to 64 MiB each).
@@ -148,8 +148,7 @@ The home menu has **Favorites** (star) and **History** (clock) buttons next to G
 **Settings → Connectivity** has a Wi-Fi switch, a network list (secured networks ask for the password
 on an on-screen keyboard) and **Forget network**. The Smart Pro's XR829 radio driver is loaded from
 modules taken from the Knulli image (see `tools/grab_kmods.sh`). The saved network is stored in
-`config/wifi.conf`. Wi-Fi is used to download cores: the **Cores** button opens the Core Installer
-(see [LAUNCHER.md](../usage/LAUNCHER.md)).
+`config/wifi.conf`. Cores are preinstalled from the image on the first launch (see [LAUNCHER.md](../usage/LAUNCHER.md)).
 
 ## Battery indicator
 
