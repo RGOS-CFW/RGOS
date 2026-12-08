@@ -70,6 +70,9 @@ load = open(f"{d}/rd/lib/modules/modules.load").read().split() if os.path.exists
 check(load[:3] == ["xradio_mac_tsp.ko", "xradio_core_tsp.ko", "xradio_wlan_tsp.ko"], f"ramdisk load order {load}")
 check(os.path.exists(f"{d}/rd/lib/firmware/fw_xr829.bin"), "firmware lands in the ramdisk's /lib/firmware")
 
-# --- launcher still reports the driver problem clearly ---
-check("No Wi-Fi driver loaded" in read("distributions", "RGOS", "src", "launcher", "launcher.c"), "launcher error text unchanged")
+# --- launcher: retries the driver load, names the failing stage, writes logs/wifi.log ---
+l = read("distributions", "RGOS", "src", "launcher", "launcher.c")
+check("wifi_load_driver();" in l and "wifi_diag();" in l, "launcher retries the module load and writes diagnostics when there is no interface")
+check("SHARE_MNT \"/logs/wifi.log\"" in l and "SYS_delete_module" in l and "rfkill_unblock_wlan" in l, "wifi.log on SHARE; Knulli's reload + rfkill unblock sequence")
+check("FAILED %s: %s" in read("distributions", "RGOS", "src", "init", "init.c") and "last_err" in read("distributions", "RGOS", "src", "init", "init.c"), "/init's modload.log records why a module failed")
 print("all passed" if not fails else f"{fails} FAILED"); sys.exit(1 if fails else 0)
