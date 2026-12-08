@@ -68,6 +68,11 @@ on:
         options:
           - "yes"
           - "no"
+      clean_build:
+        description: "Ignore the build cache and rebuild everything from scratch"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -134,6 +139,7 @@ jobs:
       KNULLI_TAG: ${{ inputs.knulli_tag || '20260511' }}
       KNULLI_CODENAME: ${{ inputs.knulli_codename || 'scarab' }}
       BUILDROOT_VERSION: ${{ inputs.buildroot_version || '2025.02' }}
+      FULL_REBUILD: ${{ inputs.clean_build && '1' || '0' }}
       RUN_STARTED_AT: ${{ github.run_started_at }}
       REQUESTED_RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
@@ -187,13 +193,37 @@ jobs:
         uses: actions/cache@v4
         with:
           path: work/dl
-          key: buildroot-dl-${{ env.BUILDROOT_VERSION }}-${{ hashFiles('build.sh', 'scripts/build.sh') }}
+          key: buildroot-dl-${{ env.BUILDROOT_VERSION }}-${{ hashFiles('config/buildroot/*', 'packages/rgos/**', 'projects/RGOS/buildroot/**') }}
           restore-keys: |
             buildroot-dl-${{ env.BUILDROOT_VERSION }}-
-            buildroot-dl-
+
+      # Incremental build: Buildroot's output tree and the synced sources are restored from the most recent
+      # run for this device + Buildroot version, so only changed packages/files are rebuilt. scripts/build.sh
+      # discards the restored output itself when the defconfig, device profile or checkout path changed.
+      - name: Restore incremental build cache
+        if: ${{ env.FULL_REBUILD != '1' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            work/br-out
+            work/retroarch-src
+            work/rgos-frontend
+          key: build-${{ env.DEVICE }}-${{ env.BUILDROOT_VERSION }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            build-${{ env.DEVICE }}-${{ env.BUILDROOT_VERSION }}-
 
       - name: Build firmware image
         run: bash ./scripts/build.sh
+
+      - name: Save incremental build cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            work/br-out
+            work/retroarch-src
+            work/rgos-frontend
+          key: build-${{ env.DEVICE }}-${{ env.BUILDROOT_VERSION }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Prepare release asset
         run: |
