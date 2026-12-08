@@ -1,4 +1,0 @@
-config BR2_PACKAGE_RGOS_MAME2003PLUS
-	bool "rgos-mame2003plus"
-	help
-	  MAME 2003-Plus libretro core (MAME 0.78-based arcade emulator)

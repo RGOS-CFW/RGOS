@@ -1,4 +1,0 @@
-config BR2_PACKAGE_RGOS_FBA_CPS2
-	bool "rgos-fba-cps2"
-	help
-	  FBAlpha 2012 Capcom CP System II libretro core

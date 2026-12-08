@@ -1,4 +1,0 @@
-config BR2_PACKAGE_RGOS_FCEUMM
-	bool "rgos-fceumm"
-	help
-	  fceumm NES libretro core

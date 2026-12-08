@@ -1,4 +1,0 @@
-config BR2_PACKAGE_RGOS_MEDNAFEN_WSWAN
-	bool "rgos-mednafen-wswan"
-	help
-	  Beetle WonderSwan libretro core for WonderSwan and WonderSwan Color games.

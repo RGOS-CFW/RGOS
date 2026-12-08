@@ -1,4 +1,0 @@
-config BR2_PACKAGE_RGOS_A5200
-	bool "rgos-a5200"
-	help
-	  a5200 Atari 5200 libretro core

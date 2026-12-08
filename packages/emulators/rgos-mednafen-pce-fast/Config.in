@@ -1,4 +1,0 @@
-config BR2_PACKAGE_RGOS_MEDNAFEN_PCE_FAST
-	bool "rgos-mednafen-pce-fast"
-	help
-	  Beetle PCE Fast libretro core for NEC PC Engine / TurboGrafx-16 and CD-ROM2.

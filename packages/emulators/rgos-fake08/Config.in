@@ -1,4 +1,0 @@
-config BR2_PACKAGE_RGOS_FAKE08
-	bool "rgos-fake08"
-	help
-	  FAKE-08 libretro core, an open-source PICO-8 compatible runtime.

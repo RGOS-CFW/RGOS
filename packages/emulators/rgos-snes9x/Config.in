@@ -1,4 +1,0 @@
-config BR2_PACKAGE_RGOS_SNES9X
-	bool "rgos-snes9x"
-	help
-	  Snes9x libretro core for Super Nintendo Entertainment System games.

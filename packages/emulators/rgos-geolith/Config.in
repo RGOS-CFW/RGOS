@@ -1,4 +1,0 @@
-config BR2_PACKAGE_RGOS_GEOLITH
-	bool "rgos-geolith"
-	help
-	  Geolith libretro core for SNK Neo Geo AES, MVS, CD and CDZ.
