@@ -38,6 +38,13 @@ check(sorted(os.listdir(dest)) == ["modules.load", "sunxi-clk.ko", "sunxi-drm.ko
 check(open(f"{dest}/sunxi-clk.ko", "rb").read() == b"CLK" and open(f"{dest}/sunxi-pwm.ko", "rb").read() == b"PWM", "gz/xz contents intact")
 check(open(f"{dest}/modules.load").read().split() == ["sunxi-clk.ko", "sunxi-pwm.ko", "sunxi-drm.ko"], "load order follows modules.dep")
 
+# Wi-Fi firmware next to the modules ends up in the ramdisk's /lib/firmware
+os.makedirs(f"{d}/lib/modules/firmware/rtw88")
+open(f"{d}/lib/modules/firmware/rtw88/rtw8821c_fw.bin", "wb").write(b"FW")
+r = subprocess.run([sys.executable, TOOL, "kmods", "--knulli-dir", f"{d}/k", "--output", f"{d}/o3",
+                    "--extra-dir", f"{d}/lib/modules"], capture_output=True, text=True)
+check(r.returncode == 0 and open(f"{d}/o3/lib/firmware/rtw88/rtw8821c_fw.bin", "rb").read() == b"FW", "firmware copied to lib/firmware")
+
 # without any modules the build warns loudly
 r = subprocess.run([sys.executable, TOOL, "kmods", "--knulli-dir", f"{d}/k", "--output", f"{d}/o2"], capture_output=True, text=True)
 check(r.returncode == 0 and "NO kernel modules" in r.stderr, "no modules: loud warning on stderr")
