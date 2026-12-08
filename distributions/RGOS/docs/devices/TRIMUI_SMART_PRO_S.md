@@ -59,9 +59,4 @@ A successful cross-build or image assembly is not proof of hardware compatibilit
 
 Do not use the Smart Pro's `device.h` profile or its A133 Buildroot defconfig as a substitute for this target.
 
-Neo Geo (Geolith): place cartridge images in `roms/neogeo/` (`.neo`) or Neo Geo CD images (`.cue` / `.chd`) in the same folder. Geolith requires BIOS archives in `bios/`: `aes.zip` for AES, `neogeo.zip` for MVS, and `neocd.zip` plus `neocdz.zip` for Neo Geo CD. The core supports Neo Geo AES/MVS/CD/CDZ.
-
-PC Engine / TurboGrafx-16 (Beetle PCE Fast): place HuCard ROMs in `roms/pce/` (`.pce`). CD games can use `.cue`, `.ccd`, `.chd`, `.iso`, `.img`, or `.bin`; keep cue sheets and their referenced tracks together. CD-ROM2 games require the Super CD-ROM2 BIOS `syscard3.pce` in `/share/bios/`. The core supports PC Engine and TurboGrafx-16 CD-ROM2, but not SuperGrafx.
-PICO-8 (FAKE-08): place `.p8` text carts and `.png` cartridge images (including `.p8.png`) in `roms/pico8/`. No BIOS is required; FAKE-08 is a compatibility reimplementation and is not fully compatible with the official PICO-8 runtime.
-PlayStation (PCSX-ReARMed): place disc images in `roms/psx/` (`.cue`, `.chd`, `.pbp`, `.iso`, `.bin`, `.img`, `.mdf`, `.toc`, `.cbn`, `.ccd`, `.m3u`, or `.exe`). For multi-track games, use the `.cue` file and keep all referenced tracks beside it. Place a PlayStation BIOS such as `scph5501.bin` in `/share/bios/`; the core can fall back to an HLE BIOS if none is present, but compatibility may be reduced.
-Neo Geo Pocket: place ROMs in `roms/ngp/`. Neo Geo Pocket Color: place ROMs in `roms/ngpc/`. Both use the Beetle NeoPop (`mednafen_ngp`) core, accept `.ngp`, `.ngc`, `.zip`, and `.7z` files, and do not require a BIOS.
+See [SYSTEMS_AND_ROMS.md](../games/SYSTEMS_AND_ROMS.md) for ROM folders, file types and BIOS files for every system.

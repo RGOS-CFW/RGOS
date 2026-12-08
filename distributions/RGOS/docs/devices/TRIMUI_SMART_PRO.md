@@ -22,7 +22,8 @@ Smart Pro image (`knulli-a133-trimui-smart-pro-scarab-<tag>.img.gz`) and puts RG
 | `boot.img`: vendor BSP kernel + DTB | Knulli image; RG OS replaces the ramdisk and the kernel command line |
 | U-Boot environment | Knulli image (`BOOT_FS=raw`, default) or patched to `fatload` (`BOOT_FS=fat`) |
 | `/init`, launcher | built by Buildroot (static aarch64), packed as the `boot.img` ramdisk |
-| RetroArch + NES (fceumm) and Atari 2600 (stella2014) and Atari 5200 (a5200) and Atari 7800 (prosystem) and Game Boy / Game Boy Color (gambatte) and Game Boy Advance (mgba) and Capcom CPS1/CPS2/CPS3 (fbalpha2012_cps1/2/3) and FinalBurn Neo (fbneo) cores | built by Buildroot, stored raw at the start of the old `boot-resource` partition |
+| RetroArch | built by Buildroot, stored raw at the start of the old `boot-resource` partition |
+| Libretro cores (all 26 systems) | prebuilt aarch64 buildbot packages, packed into that payload and installed to `cores/` on SHARE the first time the launcher runs |
 
 Knulli's own ramdisk and root file system are never used or written. The Knulli release
 (`KNULLI_TAG`) and codename (`KNULLI_CODENAME`) can be changed with environment variables or
@@ -39,24 +40,19 @@ at). Put the card in the Smart Pro and power on.
 
 ## First boot
 
-1. A RG OS splash shows for about 5 seconds, then the home screen: **Games**, **Settings**,
-   **Restart**, **Power off**. A clock is shown in the top left.
+1. A RG OS splash shows for about 5 seconds, then the home screen: **Games**, **Favorites**, **History**, **Cores**, **Settings**,
+   **Restart** and **Power off**. A clock is shown in the top left.
 2. On the first boot only, `/init` creates an empty exFAT partition named **SHARE** in the space
    behind the shrunk Knulli partitions (`boot-resource` and `userdata` are cut to 64 MiB each).
    This only happens on an SD card whose partition table is exactly Knulli's A133 layout (`boot`,
    `env`, `env-redund`, `boot-resource`, `userdata`); anything else is left alone. If a valid
    exFAT volume of the right size already exists (card re-flashed), it is kept, so your files
    survive re-flashing.
-3. Put ROMs on the SHARE partition (mount the card on a PC): `roms/nes/` for NES
-   (`.nes .fds .unf .unif .zip`) and `roms/atari2600/` for the Atari 2600 (`.a26 .bin .zip`) and `roms/atari5200/` for the Atari 5200
-   (`.a52 .bin .car .zip`; the 5200 needs its BIOS file `5200.rom` in the SHARE partition's `bios/` folder)
-   and `roms/atari7800/` for the Atari 7800 (`.a78 .bin .zip`; an optional `7800 BIOS (U).rom` in `bios/` is used if present)
-   and `roms/gb/` for the Game Boy (`.gb .dmg .zip`) and `roms/gbc/` for the Game Boy Color (`.gbc .zip`; both run on the gambatte core and need no
-   BIOS, though `gb_bios.bin` / `gbc_bios.bin` in `bios/` are used if present)
-   and `roms/gba/` for the Game Boy Advance (`.gba .agb .zip`; mGBA runs without a BIOS, but a real `gba_bios.bin` in `bios/` improves compatibility
-   for the few games that depend on it) and `roms/gamegear/` for Sega Game Gear (`.gg .bin .zip`), `roms/mastersystem/` for Sega Master System (`.sms .bin .zip`) and `roms/genesis/` for Sega Genesis / Mega Drive (`.md .mdx .gen .smd .bin .zip`; all three run on the same Genesis Plus GX core). Saves, states, BIOS and screenshots live in `saves/`,
-   `states/`, `bios/` and `screenshots/` on the same partition.
-4. **Games → NES →** pick a game. The first game start unpacks RetroArch into RAM, so it takes a
+3. Put ROMs on the SHARE partition (mount the card on a PC) in `roms/<system>/`; folder names, file
+   types and BIOS files are listed in [SYSTEMS_AND_ROMS.md](../games/SYSTEMS_AND_ROMS.md). Saves, states,
+   BIOS and screenshots live in `saves/`, `states/`, `bios/` and `screenshots/` on the same partition.
+   The first launcher start with SHARE mounted also installs the shipped cores into `cores/`.
+4. **Games →** pick a system, then a game. The first game start unpacks RetroArch into RAM, so it takes a
    moment.
 
 If the Games screen says `SHARE PARTITION NOT MOUNTED`, the first-boot job may still be running
@@ -136,7 +132,7 @@ then shows `TIMEZONE: CUSTOM`.
 
 ## Favorites and history
 
-The home menu has two extra buttons next to Games: **Favorites** (star) and **History** (clock).
+The home menu has **Favorites** (star) and **History** (clock) buttons next to Games.
 
 - On a game list (Games, then a system), the right pad's **X** adds the highlighted game to your
   favorites, or removes it again. Favorites are marked with `*` in the list.
@@ -146,6 +142,14 @@ The home menu has two extra buttons next to Games: **Favorites** (star) and **Hi
 - Both lists live on the SHARE partition as `config/favorites.txt` and `config/history.txt`, one
   `<rom folder>/<file name>` per line. Games whose file is gone are dropped when a list is opened.
 - On the debug UART console, `f` or `x` does what X does.
+
+## Wi-Fi and cores
+
+**Settings → Connectivity** has a Wi-Fi switch, a network list (secured networks ask for the password
+on an on-screen keyboard) and **Forget network**. The Smart Pro's XR829 radio driver is loaded from
+modules taken from the Knulli image (see `tools/grab_kmods.sh`). The saved network is stored in
+`config/wifi.conf`. Wi-Fi is used to download cores: the **Cores** button opens the Core Installer
+(see [LAUNCHER.md](../usage/LAUNCHER.md)).
 
 ## Battery indicator
 
@@ -183,7 +187,7 @@ launcher also logs its serial status about once a second on the debug UART.
 projects/RGOS/tests/run.sh
 ```
 
-Runs the device-profile tests for both devices (command-line parsing, port mapping, GPIO list
+Runs the device-profile tests for every device (command-line parsing, port mapping, GPIO list
 parsing, display geometry, baud fallback, clock), the input self-test, the RetroArch video
 driver tests. `projects/RGOS/tests/test_knulli_tool.py` (the Knulli image fetch/assemble tool) is run
 separately with `python3 projects/RGOS/tests/test_knulli_tool.py`. They check the logic, not the hardware
@@ -212,11 +216,6 @@ logs to `logs/` on SHARE, readable on a PC:
 
 Each log is rotated to `*.old` at 1 MiB. Before SHARE is mounted, the same events go to RAM only
 (`/tmp/launcher.log`, `/tmp/retroarch.log`). The Smart Pro S bring-up log (`tools/read_log.py`) includes
-`/tmp/launcher.log`. After a failed start or crash the launcher calls `sync()`, so the logs reach the card.
+`/tmp/launcher.log`. If the Wi-Fi driver cannot start, `logs/wifi.log` records why. After a failed start or crash the launcher calls `sync()`, so the logs reach the card.
 
-Neo Geo (Geolith): place cartridge images in `roms/neogeo/` (`.neo`) or Neo Geo CD images (`.cue` / `.chd`) in the same folder. Geolith requires BIOS archives in `bios/`: `aes.zip` for AES, `neogeo.zip` for MVS, and `neocd.zip` plus `neocdz.zip` for Neo Geo CD. The core supports Neo Geo AES/MVS/CD/CDZ.
-
-PC Engine / TurboGrafx-16 (Beetle PCE Fast): place HuCard ROMs in `roms/pce/` (`.pce`). CD games can use `.cue`, `.ccd`, `.chd`, `.iso`, `.img`, or `.bin`; keep cue sheets and their referenced tracks together. CD-ROM2 games require the Super CD-ROM2 BIOS `syscard3.pce` in `/share/bios/`. The core supports PC Engine and TurboGrafx-16 CD-ROM2, but not SuperGrafx.
-PICO-8 (FAKE-08): place `.p8` text carts and `.png` cartridge images (including `.p8.png`) in `roms/pico8/`. No BIOS is required; FAKE-08 is a compatibility reimplementation and is not fully compatible with the official PICO-8 runtime.
-PlayStation (PCSX-ReARMed): place disc images in `roms/psx/` (`.cue`, `.chd`, `.pbp`, `.iso`, `.bin`, `.img`, `.mdf`, `.toc`, `.cbn`, `.ccd`, `.m3u`, or `.exe`). For multi-track games, use the `.cue` file and keep all referenced tracks beside it. Place a PlayStation BIOS such as `scph5501.bin` in `/share/bios/`; the core can fall back to an HLE BIOS if none is present, but compatibility may be reduced.
-Neo Geo Pocket: place ROMs in `roms/ngp/`. Neo Geo Pocket Color: place ROMs in `roms/ngpc/`. Both use the Beetle NeoPop (`mednafen_ngp`) core, accept `.ngp`, `.ngc`, `.zip`, and `.7z` files, and do not require a BIOS.
+See [SYSTEMS_AND_ROMS.md](../games/SYSTEMS_AND_ROMS.md) for ROM folders, file types and BIOS files for every system.

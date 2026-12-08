@@ -30,8 +30,10 @@ sudo apt install build-essential patch perl rsync wget cpio unzip bc file xz-uti
 
 RG OS takes the bootloader, partition table and vendor kernel from a Knulli release
 image and replaces everything above that: a static `/init`, the launcher, RetroArch
-with a framebuffer video driver, and the emulator cores. Userland is cross-built by
-Buildroot (a pinned aarch64 glibc toolchain) through the `RGOS` external tree. See
+with a framebuffer video driver, and the emulator cores. The userland is cross-built by
+Buildroot (a pinned aarch64 glibc toolchain) through the `RGOS` external tree. The libretro cores are the
+prebuilt aarch64 buildbot packages, downloaded at build time (`CORES_URL`), packed into the payload
+and installed to `SHARE/cores/` on first launch. See
 the header of `scripts/build.sh` for the full description.
 
 ## Common environment variables
@@ -43,12 +45,11 @@ the header of `scripts/build.sh` for the full description.
 | `BOOT_FS` | `raw` (default) or `fat` boot partition layout |
 | `CMDLINE` | Extra kernel command line, e.g. `rgos.rot=270 rgos.fb=native` |
 | `KMODS_DIR` | Extra kernel modules to put in the ramdisk (`tools/grab_kmods.sh`) |
-| `<CORE>_REF` / `<CORE>_URL` | Pin or change the git source of a core (`MAME_REF`, `SNES9X_REF`, ...) |
+| `CORES_URL` | Base URL of the libretro buildbot cores packed into the image |
 | `BUILDROOT_VERSION`, `BUILDROOT_SHA256` | Buildroot release and optional checksum |
 | `WORK`, `OUT` | Work and output directories |
 
-Most cores follow `master` by default. Pin the `*_REF` values when you need a
-reproducible build.
+Point `CORES_URL` at a pinned mirror when you need a reproducible build.
 
 ## GitHub Actions
 
@@ -71,10 +72,8 @@ RetroArch framebuffer driver.
 
 ## Adding a system
 
-1. Add a Buildroot package under `packages/emulators/rgos-<core>/` (`Config.in` and
-   `.mk`) and enable it through the Buildroot external tree
-   (`projects/RGOS/buildroot/Config.in` and `config/buildroot/*_defconfig`).
-2. Add the core's fetch step and `*_REF`/`*_URL` variables to `scripts/build.sh`, and
-   add its `.so` to the file check there.
-3. Add an entry to `SYSTEMS[]` in `src/launcher/launcher.c`.
-4. Document it in [SYSTEMS_AND_ROMS.md](../games/SYSTEMS_AND_ROMS.md).
+1. Add an entry to `SYSTEMS[]` and the core to `CORES[]` in `distributions/RGOS/src/launcher/launcher.c`
+   (the Core Installer only lists cores in `CORES[]`).
+2. Make sure the core's `<name>_libretro.so.zip` exists on the buildbot (`CORES_URL`), and add it to the
+   download list in `scripts/build.sh`.
+3. Document it in [SYSTEMS_AND_ROMS.md](../games/SYSTEMS_AND_ROMS.md).
