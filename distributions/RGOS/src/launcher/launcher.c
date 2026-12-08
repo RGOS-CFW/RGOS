@@ -545,7 +545,7 @@ static void fit_text(char *s, size_t cap, int ft, int maxw)
 }
 
 /* ---- icons: boolean shapes in a unit box (u,v in -0.5..0.5, v down), 3x3 supersampled ---- */
-enum { I_GAMES, I_SETTINGS, I_RESTART, I_POWER, I_STAR, I_CLOCK, NICON };
+enum { I_GAMES, I_SETTINGS, I_RESTART, I_POWER, I_STAR, I_CLOCK, I_CORES, NICON };
 
 static int in_tri(float px, float py, float ax, float ay, float bx, float by, float cx, float cy)
 {
@@ -628,6 +628,11 @@ static int icon_in(int kind, float u, float v)
         if (in_ring(u, v, 0.37f, 0.10f)) return 1;
         if (u > -0.05f && u < 0.05f && v > -0.26f && v < 0.05f) return 1;
         return v > -0.05f && v < 0.05f && u > -0.05f && u < 0.21f;
+    case I_CORES:                                                   /* download arrow into a tray */
+        if (u > -0.07f && u < 0.07f && v > -0.42f && v < -0.02f) return 1;                      /* shaft */
+        if (in_tri(u, v, -0.24f, -0.04f, 0.24f, -0.04f, 0.0f, 0.24f)) return 1;                /* head */
+        if (v > 0.30f && v < 0.42f && u > -0.42f && u < 0.42f) return 1;                       /* tray floor */
+        return v > 0.10f && v < 0.42f && ((u > -0.42f && u < -0.30f) || (u > 0.30f && u < 0.42f));
     }
     return 0;
 }
@@ -666,10 +671,10 @@ static void icon(int kind, int cx, int cy, int sz, rgb fg, rgb bg)
 }
 
 /* ---- launcher UI ---- */
-enum { SC_HOME, SC_GAMES, SC_SETTINGS, SC_ROMS, SC_SPLASH, SC_GENERAL, SC_TZ, SC_FAV, SC_HIST, SC_CONTROLLER, SC_CUSTOM, SC_HOMELAYOUT };
-enum { HB_GAMES, HB_FAV, HB_HIST, HB_SETTINGS, HB_RESTART, HB_POWER, NBTN };   /* home buttons, row by row */
-static const char *const BTN_LABEL[NBTN] = {"Games", "Favorites", "History", "Settings", "Restart", "Power off"};
-static const int BTN_ICON[NBTN] = {I_GAMES, I_STAR, I_CLOCK, I_SETTINGS, I_RESTART, I_POWER};
+enum { SC_HOME, SC_GAMES, SC_SETTINGS, SC_ROMS, SC_SPLASH, SC_GENERAL, SC_TZ, SC_FAV, SC_HIST, SC_CONTROLLER, SC_CUSTOM, SC_HOMELAYOUT, SC_CORES };
+enum { HB_GAMES, HB_FAV, HB_HIST, HB_CORES, HB_SETTINGS, HB_RESTART, HB_POWER, NBTN };   /* home buttons, row by row */
+static const char *const BTN_LABEL[NBTN] = {"Games", "Favorites", "History", "Cores", "Settings", "Restart", "Power off"};
+static const int BTN_ICON[NBTN] = {I_GAMES, I_STAR, I_CLOCK, I_CORES, I_SETTINGS, I_RESTART, I_POWER};
 
 /* Home layout (Settings > Customizability > Home layout): which buttons show, in which order, and how many per row.
  * home_order is a permutation of the button ids, home_hidden a bit mask by button id (Settings can never be hidden),
@@ -677,7 +682,7 @@ static const int BTN_ICON[NBTN] = {I_GAMES, I_STAR, I_CLOCK, I_SETTINGS, I_RESTA
 #define HOME_COLS_MIN 2
 #define HOME_COLS_MAX 4
 #define HOME_COLS_DEF 3
-static int home_order[NBTN] = {HB_GAMES, HB_FAV, HB_HIST, HB_SETTINGS, HB_RESTART, HB_POWER};
+static int home_order[NBTN] = {HB_GAMES, HB_FAV, HB_HIST, HB_CORES, HB_SETTINGS, HB_RESTART, HB_POWER};
 static unsigned home_hidden;
 static int home_cols = HOME_COLS_DEF;
 static int hv[NBTN], hv_n;
@@ -695,7 +700,7 @@ static int home_pos(int b)                                /* position of button 
 }
 static void home_reset(void)
 {
-    static const int def[NBTN] = {HB_GAMES, HB_FAV, HB_HIST, HB_SETTINGS, HB_RESTART, HB_POWER};
+    static const int def[NBTN] = {HB_GAMES, HB_FAV, HB_HIST, HB_CORES, HB_SETTINGS, HB_RESTART, HB_POWER};
     memcpy(home_order, def, sizeof home_order);
     home_hidden = 0;
     home_cols = HOME_COLS_DEF;
@@ -869,33 +874,33 @@ static void draw_toast(int cy, const char *msg)
  * ROMs live on the exFAT "SHARE" partition, mounted at /share: /share/roms/<dir>/<file>. */
 struct sysdef { const char *name, *dir, *core, *exts, *aspect; };
 static const struct sysdef SYSTEMS[] = {
-    /* name, rom folder, libretro core, extensions, display aspect ratio */
-    {"NES", "nes", "/lib/fceumm_libretro.so", ".nes .fds .unf .unif .zip", "1.3333"},
-    {"Atari 2600", "atari2600", "/lib/stella2014_libretro.so", ".a26 .bin .zip", "1.3333"},
-    {"Atari 5200", "atari5200", "/lib/a5200_libretro.so", ".a52 .bin .car .zip", "1.3333"},
-    {"Atari 7800", "atari7800", "/lib/prosystem_libretro.so", ".a78 .bin .zip", "1.3333"},
-    {"Atari Lynx", "lynx", "/lib/handy_libretro.so", ".lnx .lyx .zip", "1.5686"},
-    {"Game Boy", "gb", "/lib/gambatte_libretro.so", ".gb .dmg .zip", "1.1111"},          /* 160x144, square pixels */
-    {"Game Boy Color", "gbc", "/lib/gambatte_libretro.so", ".gbc .zip", "1.1111"},
-    {"Game Boy Advance", "gba", "/lib/mgba_libretro.so", ".gba .agb .zip", "1.5"},   /* 240x160 */
-    {"Game Gear", "gamegear", "/lib/genesis_plus_gx_libretro.so", ".gg .bin .zip", "1.1111"}, /* 160x144 */
-    {"Sega Master System", "mastersystem", "/lib/genesis_plus_gx_libretro.so", ".sms .bin .zip", "1.3333"}, /* 256x192, 4:3 */
-    {"Sega Genesis", "genesis", "/lib/genesis_plus_gx_libretro.so", ".md .mdx .gen .smd .bin .zip", "1.3333"}, /* Mega Drive, 4:3 */
-    {"Super Nintendo", "snes", "/lib/snes9x_libretro.so", ".sfc .smc .swc .fig .bs .zip", "1.3333"}, /* 256x224, 4:3 */
-    {"WonderSwan", "wswan", "/lib/mednafen_wswan_libretro.so", ".ws .zip", "1.5556"}, /* 224x144 */
-    {"WonderSwan Color", "wswanc", "/lib/mednafen_wswan_libretro.so", ".wsc .pc2 .zip", "1.5556"}, /* 224x144 */
-    {"Capcom CPS1", "cps1", "/lib/fbalpha2012_cps1_libretro.so", ".zip", "1.3333"},
-    {"Capcom CPS2", "cps2", "/lib/fbalpha2012_cps2_libretro.so", ".zip", "1.3333"},
-    {"Capcom CPS3", "cps3", "/lib/fbalpha2012_cps3_libretro.so", ".zip", "1.3333"},
-    {"FBNeo", "fbneo", "/lib/fbneo_libretro.so", ".zip .7z", "1.3333"},
-    {"MAME", "mame", "/lib/mame_libretro.so", ".zip .7z", "1.3333"},
-    {"MAME 2003-Plus", "mame2003plus", "/lib/mame2003_plus_libretro.so", ".zip .7z", "1.3333"},
-    {"Neo Geo", "neogeo", "/lib/geolith_libretro.so", ".neo .cue .chd", "1.3333"},
-    {"Neo Geo Pocket", "ngp", "/lib/mednafen_ngp_libretro.so", ".ngp .ngc .zip .7z", "1.0526"},
-    {"Neo Geo Pocket Color", "ngpc", "/lib/mednafen_ngp_libretro.so", ".ngp .ngc .zip .7z", "1.0526"},
-    {"PC Engine", "pce", "/lib/mednafen_pce_fast_libretro.so", ".pce .cue .ccd .chd .iso .img .bin", "1.3333"},
-    {"PICO-8", "pico8", "/lib/fake08_libretro.so", ".p8 .png", "1.0"},
-    {"PlayStation", "psx", "/lib/pcsx_rearmed_libretro.so", ".cue .chd .pbp .iso .bin .img .mdf .toc .cbn .ccd .m3u .exe", "1.3333"},
+    /* name, rom folder, libretro core file (installed by the Core Installer into <SHARE>/cores), extensions, display aspect ratio */
+    {"NES", "nes", "fceumm_libretro.so", ".nes .fds .unf .unif .zip", "1.3333"},
+    {"Atari 2600", "atari2600", "stella2014_libretro.so", ".a26 .bin .zip", "1.3333"},
+    {"Atari 5200", "atari5200", "a5200_libretro.so", ".a52 .bin .car .zip", "1.3333"},
+    {"Atari 7800", "atari7800", "prosystem_libretro.so", ".a78 .bin .zip", "1.3333"},
+    {"Atari Lynx", "lynx", "handy_libretro.so", ".lnx .lyx .zip", "1.5686"},
+    {"Game Boy", "gb", "gambatte_libretro.so", ".gb .dmg .zip", "1.1111"},          /* 160x144, square pixels */
+    {"Game Boy Color", "gbc", "gambatte_libretro.so", ".gbc .zip", "1.1111"},
+    {"Game Boy Advance", "gba", "mgba_libretro.so", ".gba .agb .zip", "1.5"},   /* 240x160 */
+    {"Game Gear", "gamegear", "genesis_plus_gx_libretro.so", ".gg .bin .zip", "1.1111"}, /* 160x144 */
+    {"Sega Master System", "mastersystem", "genesis_plus_gx_libretro.so", ".sms .bin .zip", "1.3333"}, /* 256x192, 4:3 */
+    {"Sega Genesis", "genesis", "genesis_plus_gx_libretro.so", ".md .mdx .gen .smd .bin .zip", "1.3333"}, /* Mega Drive, 4:3 */
+    {"Super Nintendo", "snes", "snes9x_libretro.so", ".sfc .smc .swc .fig .bs .zip", "1.3333"}, /* 256x224, 4:3 */
+    {"WonderSwan", "wswan", "mednafen_wswan_libretro.so", ".ws .zip", "1.5556"}, /* 224x144 */
+    {"WonderSwan Color", "wswanc", "mednafen_wswan_libretro.so", ".wsc .pc2 .zip", "1.5556"}, /* 224x144 */
+    {"Capcom CPS1", "cps1", "fbalpha2012_cps1_libretro.so", ".zip", "1.3333"},
+    {"Capcom CPS2", "cps2", "fbalpha2012_cps2_libretro.so", ".zip", "1.3333"},
+    {"Capcom CPS3", "cps3", "fbalpha2012_cps3_libretro.so", ".zip", "1.3333"},
+    {"FBNeo", "fbneo", "fbneo_libretro.so", ".zip .7z", "1.3333"},
+    {"MAME", "mame", "mame_libretro.so", ".zip .7z", "1.3333"},
+    {"MAME 2003-Plus", "mame2003plus", "mame2003_plus_libretro.so", ".zip .7z", "1.3333"},
+    {"Neo Geo", "neogeo", "geolith_libretro.so", ".neo .cue .chd", "1.3333"},
+    {"Neo Geo Pocket", "ngp", "mednafen_ngp_libretro.so", ".ngp .ngc .zip .7z", "1.0526"},
+    {"Neo Geo Pocket Color", "ngpc", "mednafen_ngp_libretro.so", ".ngp .ngc .zip .7z", "1.0526"},
+    {"PC Engine", "pce", "mednafen_pce_fast_libretro.so", ".pce .cue .ccd .chd .iso .img .bin", "1.3333"},
+    {"PICO-8", "pico8", "fake08_libretro.so", ".p8 .png", "1.0"},
+    {"PlayStation", "psx", "pcsx_rearmed_libretro.so", ".cue .chd .pbp .iso .bin .img .mdf .toc .cbn .ccd .m3u .exe", "1.3333"},
 };
 #define NSYS ((int)(sizeof SYSTEMS / sizeof SYSTEMS[0]))
 #define SHARE_MNT "/share"
@@ -1655,6 +1660,117 @@ static void hist_row(int i, struct row *r)
     recent_row(&hist[i], r);
     r->kind = fav_find(hist[i].sys, hist[i].rom) >= 0 ? RK_STAR : RK_PLAIN;
 }
+
+/* ---- Core Installer ----
+ * RG OS ships no emulator cores. A core is a prebuilt aarch64 libretro .so; the Core Installer copies the ones the
+ * launcher supports from <SHARE>/cores/install/ into <SHARE>/cores/, where games are started from. Only cores that
+ * belong to a system in SYSTEMS[] are listed, anything else dropped into the folder is ignored. */
+struct coredef { const char *file, *name; };
+static const struct coredef CORES[] = {
+    {"fceumm_libretro.so", "FCEUmm (NES)"},
+    {"stella2014_libretro.so", "Stella 2014 (Atari 2600)"},
+    {"a5200_libretro.so", "a5200 (Atari 5200)"},
+    {"prosystem_libretro.so", "ProSystem (Atari 7800)"},
+    {"handy_libretro.so", "Handy (Atari Lynx)"},
+    {"gambatte_libretro.so", "Gambatte (Game Boy / Color)"},
+    {"mgba_libretro.so", "mGBA (Game Boy Advance)"},
+    {"genesis_plus_gx_libretro.so", "Genesis Plus GX (Sega 8/16-bit)"},
+    {"snes9x_libretro.so", "Snes9x (Super Nintendo)"},
+    {"mednafen_wswan_libretro.so", "Beetle Cygne (WonderSwan)"},
+    {"fbalpha2012_cps1_libretro.so", "FBAlpha 2012 CPS1"},
+    {"fbalpha2012_cps2_libretro.so", "FBAlpha 2012 CPS2"},
+    {"fbalpha2012_cps3_libretro.so", "FBAlpha 2012 CPS3"},
+    {"fbneo_libretro.so", "FinalBurn Neo"},
+    {"mame_libretro.so", "MAME"},
+    {"mame2003_plus_libretro.so", "MAME 2003-Plus"},
+    {"geolith_libretro.so", "Geolith (Neo Geo)"},
+    {"mednafen_ngp_libretro.so", "Beetle NeoPop (Neo Geo Pocket)"},
+    {"mednafen_pce_fast_libretro.so", "Beetle PCE Fast (PC Engine)"},
+    {"fake08_libretro.so", "FAKE-08 (PICO-8)"},
+    {"pcsx_rearmed_libretro.so", "PCSX-ReARMed (PlayStation)"},
+};
+#define NCORES ((int)(sizeof CORES / sizeof CORES[0]))
+enum { CS_NONE, CS_READY, CS_BAD };                       /* package in cores/install/: absent, usable, not an aarch64 ELF */
+static const char *cores_dir = SHARE_MNT "/cores";        /* test hook */
+static int cores_sel, cores_top;
+
+static void core_path(const char *file, char *out, size_t cap) { snprintf(out, cap, "%s/%s", cores_dir, file); }
+static void core_pkg_path(const char *file, char *out, size_t cap) { snprintf(out, cap, "%s/install/%s", cores_dir, file); }
+static int core_installed(int i) { char p[200]; core_path(CORES[i].file, p, sizeof p); return !access(p, R_OK); }
+static int core_elf_ok(const char *path)                  /* little-endian 64-bit ELF shared object for AArch64 (EM_AARCH64 = 183) */
+{
+    unsigned char h[20];
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    size_t n = fread(h, 1, sizeof h, f);
+    fclose(f);
+    return n == sizeof h && !memcmp(h, "\177ELF", 4) && h[4] == 2 && h[5] == 1 && h[18] == 183 && h[19] == 0;
+}
+static int core_pkg_state(int i)
+{
+    char p[200];
+    core_pkg_path(CORES[i].file, p, sizeof p);
+    if (access(p, R_OK)) return CS_NONE;
+    return core_elf_ok(p) ? CS_READY : CS_BAD;
+}
+static int core_install(int i)                            /* 0 = installed, -1 = failed (status_msg says why) */
+{
+    char src[200], dst[200], tmp[210], buf[65536];
+    core_pkg_path(CORES[i].file, src, sizeof src);
+    core_path(CORES[i].file, dst, sizeof dst);
+    snprintf(tmp, sizeof tmp, "%s.part", dst);
+    if (core_pkg_state(i) != CS_READY) {
+        snprintf(status_msg, sizeof status_msg, core_pkg_state(i) == CS_BAD ? "%s is not an aarch64 core" : "Put %s in cores/install",
+                 CORES[i].file);
+        return -1;
+    }
+    mkdir(cores_dir, 0777);
+    FILE *in = fopen(src, "rb"), *out = fopen(tmp, "wb");
+    int ok = in && out;
+    size_t n;
+    while (ok && (n = fread(buf, 1, sizeof buf, in)) > 0) ok = fwrite(buf, 1, n, out) == n;
+    if (in) { ok = ok && !ferror(in); fclose(in); }
+    if (out) { ok = fflush(out) == 0 && ok; ok = fsync(fileno(out)) == 0 && ok; ok = fclose(out) == 0 && ok; }
+    if (ok) { chmod(tmp, 0755); ok = rename(tmp, dst) == 0; }
+    if (!ok) {
+        unlink(tmp);
+        snprintf(status_msg, sizeof status_msg, "Install failed: %s", strerror(errno));
+        return -1;
+    }
+    snprintf(status_msg, sizeof status_msg, "Installed %s", CORES[i].name);
+    return 0;
+}
+static int core_remove(int i)
+{
+    char p[200];
+    core_path(CORES[i].file, p, sizeof p);
+    if (unlink(p)) { snprintf(status_msg, sizeof status_msg, "%s is not installed", CORES[i].name); return -1; }
+    snprintf(status_msg, sizeof status_msg, "Removed %s", CORES[i].name);
+    return 0;
+}
+static void cores_install_all(void)                       /* every core that has a usable package and is not installed yet */
+{
+    int done = 0, failed = 0;
+    for (int i = 0; i < NCORES; i++)
+        if (!core_installed(i) && core_pkg_state(i) == CS_READY) { if (core_install(i) == 0) done++; else failed++; }
+    snprintf(status_msg, sizeof status_msg, failed ? "Installed %d, %d failed" : done ? "Installed %d cores" : "Nothing new to install", done, failed);
+}
+static void core_make_dirs(void)
+{
+    char p[200];
+    mkdir(cores_dir, 0777);
+    snprintf(p, sizeof p, "%s/install", cores_dir);
+    mkdir(p, 0777);
+}
+static int core_for_row(int i) { return i - 1; }          /* row 0 = "Install all", rows 1.. = CORES[] */
+static void cores_row(int i, struct row *r)
+{
+    if (i == 0) { snprintf(r->label, sizeof r->label, "Install all available"); r->kind = RK_CHEV; return; }
+    int c = core_for_row(i);
+    snprintf(r->label, sizeof r->label, "%s", CORES[c].name);
+    snprintf(r->value, sizeof r->value, "%s", core_installed(c) ? "Installed" : core_pkg_state(c) == CS_READY ? "Ready" :
+             core_pkg_state(c) == CS_BAD ? "Bad file" : "Not installed");
+}
 #define NSET 3
 #define NCUST 2
 #define NHL (NBTN + 2)
@@ -1663,7 +1779,7 @@ static void hist_row(int i, struct row *r)
 
 /* how deep a screen is: moving to a deeper one slides in from the right, back to a shallower one from the left */
 static const int SC_DEPTH[] = {[SC_HOME] = 0, [SC_GAMES] = 1, [SC_SETTINGS] = 1, [SC_ROMS] = 2, [SC_SPLASH] = 0,
-                               [SC_GENERAL] = 2, [SC_TZ] = 3, [SC_FAV] = 1, [SC_HIST] = 1, [SC_CONTROLLER] = 2, [SC_CUSTOM] = 2, [SC_HOMELAYOUT] = 3};
+                               [SC_GENERAL] = 2, [SC_TZ] = 3, [SC_FAV] = 1, [SC_HIST] = 1, [SC_CONTROLLER] = 2, [SC_CUSTOM] = 2, [SC_HOMELAYOUT] = 3, [SC_CORES] = 1};
 
 __attribute__((unused)) static void ui_enter(int from, int to)                  /* a different screen is about to be drawn */
 {
@@ -1682,6 +1798,11 @@ static void draw_screen(int screen, int sel)
 
     if (screen == SC_SETTINGS) {
         draw_list(screen, "Settings", NSET, set_sel, &set_top, set_row, "Nothing here yet", "A=Open,B=Back");
+        draw_diag();
+        return;
+    }
+    if (screen == SC_CORES) {
+        draw_list(screen, "Core Installer", NCORES + 1, cores_sel, &cores_top, cores_row, "No cores", "A=Install,X=Remove,B=Back");
         draw_diag();
         return;
     }
@@ -2151,6 +2272,46 @@ static int run_input_tests(void)
 }
 
 /* favorites / history logic against a scratch directory (projects/RGOS/tests/run.sh passes one) */
+static int run_core_tests(const char *dir)
+{
+    int bad = 0;
+    char p[300], b[64];
+    cores_dir = dir;
+    share_mounted = 1;
+    core_make_dirs();
+    bad += check(NCORES == 21, "core table has one entry per distinct SYSTEMS core");
+    for (int s = 0; s < NSYS; s++) {
+        int f = 0;
+        for (int i = 0; i < NCORES; i++) f |= !strcmp(CORES[i].file, SYSTEMS[s].core);
+        bad += check(f, SYSTEMS[s].dir);
+    }
+    for (int i = 0; i < NCORES; i++) {
+        int dup = 0;
+        for (int s = 0; s < NSYS; s++) dup += !strcmp(CORES[i].file, SYSTEMS[s].core);
+        bad += check(dup > 0, "every listed core serves a supported system");
+    }
+    unsigned char elf[64] = "\177ELF"; elf[4] = 2; elf[5] = 1; elf[18] = 183;
+    core_pkg_path("snes9x_libretro.so", p, sizeof p);
+    bad += check(core_pkg_state(8) == CS_NONE && !core_installed(8), "nothing installed or staged at first");
+    FILE *f = fopen(p, "wb"); fwrite(elf, 1, sizeof elf, f); fclose(f);
+    bad += check(core_pkg_state(8) == CS_READY, "aarch64 package is ready");
+    bad += check(core_install(8) == 0 && core_installed(8), "install copies the core");
+    core_path("snes9x_libretro.so", p, sizeof p);
+    bad += check(!access(p, X_OK), "installed core is executable");
+    core_pkg_path("fceumm_libretro.so", p, sizeof p);
+    elf[18] = 62;                                         /* x86-64 */
+    f = fopen(p, "wb"); fwrite(elf, 1, sizeof elf, f); fclose(f);
+    bad += check(core_pkg_state(0) == CS_BAD && core_install(0) < 0 && !core_installed(0), "non-aarch64 file is refused");
+    snprintf(b, sizeof b, "%s/install/not_a_system_libretro.so", dir);
+    f = fopen(b, "wb"); fwrite(elf, 1, sizeof elf, f); fclose(f);
+    elf[18] = 183;
+    core_pkg_path("gambatte_libretro.so", p, sizeof p);
+    f = fopen(p, "wb"); fwrite(elf, 1, sizeof elf, f); fclose(f);
+    cores_install_all();
+    bad += check(core_installed(5) && !core_installed(0), "install all takes the good packages only");
+    bad += check(core_remove(8) == 0 && !core_installed(8) && core_remove(8) < 0, "remove deletes the installed core");
+    return bad;
+}
 static int run_list_tests(const char *dir)
 {
     int bad = 0;
@@ -2201,6 +2362,7 @@ int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "input")) return run_input_tests() ? 1 : 0;
     if (argc > 2 && !strcmp(argv[1], "lists")) return run_list_tests(argv[2]) ? 1 : 0;
+    if (argc > 2 && !strcmp(argv[1], "cores")) return run_core_tests(argv[2]) ? 1 : 0;
     int fxms = argc > 3 && argc > 2 && !strcmp(argv[2], "fx") ? atoi(argv[3]) : -1;   /* ./rgos_self <rot> fx <ms> */
     int rot = argc > 1 ? atoi(argv[1]) : 0;
     int screen = argc > 2 ? (fxms >= 0 ? SC_HOME : atoi(argv[2])) : SC_HOME, sel = argc > 3 && fxms < 0 ? atoi(argv[3]) : 0;
@@ -2743,6 +2905,7 @@ static void share_make_dirs(void)
                                        "/share/screenshots", 0};
     char path[160];
     for (int i = 0; dirs[i]; i++) mkdir(dirs[i], 0777);
+    core_make_dirs();
     for (int i = 0; i < NSYS; i++) {
         snprintf(path, sizeof path, SHARE_MNT "/roms/%s", SYSTEMS[i].dir);
         mkdir(path, 0777);
@@ -3288,16 +3451,17 @@ static long game_t0;                                      /* now_ms() when the r
 static int launch_game(int s, const char *rom)
 {
     static const char *const dirs[] = {"/share/saves", "/share/states", "/share/bios", "/share/screenshots", 0};
-    char path[256];
-    glog("launch: system '%s', rom '%s', core %s", SYSTEMS[s].dir, rom, SYSTEMS[s].core);
+    char path[256], core[200];
+    core_path(SYSTEMS[s].core, core, sizeof core);
+    glog("launch: system '%s', rom '%s', core %s", SYSTEMS[s].dir, rom, core);
     if (payload_load() < 0) {                             /* first start: unpack RetroArch from the SD card */
         glog("launch failed: payload: %s (errno %d: %s)", status_msg, errno, strerror(errno));
         return -1;
     }
-    if (access("/bin/retroarch", X_OK) || access(SYSTEMS[s].core, R_OK)) {
-        snprintf(status_msg, sizeof status_msg, "RetroArch or core missing");
+    if (access("/bin/retroarch", X_OK) || access(core, R_OK)) {
+        snprintf(status_msg, sizeof status_msg, access("/bin/retroarch", X_OK) ? "RetroArch missing" : "Core not installed: use Core Installer");
         glog("launch failed: /bin/retroarch %s, core %s %s", access("/bin/retroarch", X_OK) ? "missing/not executable" : "ok",
-             SYSTEMS[s].core, access(SYSTEMS[s].core, R_OK) ? "missing/unreadable" : "ok");
+             core, access(core, R_OK) ? "missing/unreadable" : "ok");
         return -1;
     }
     for (int i = 0; dirs[i]; i++) mkdir(dirs[i], 0777);
@@ -3317,8 +3481,8 @@ static int launch_game(int s, const char *rom)
     snprintf(ra_log, sizeof ra_log, "%s", share_mounted ? LOG_RA : LOG_RA_TMP);
     if (share_mounted) { mkdir(LOG_DIR, 0777); log_rotate(LOG_RA); }
     {
-        char hdr[400];
-        snprintf(hdr, sizeof hdr, "===== retroarch start: system %s, core %s, rom %s =====", SYSTEMS[s].dir, SYSTEMS[s].core, path);
+        char hdr[700];
+        snprintf(hdr, sizeof hdr, "===== retroarch start: system %s, core %s, rom %s =====", SYSTEMS[s].dir, core, path);
         log_line(ra_log, hdr);
         snprintf(hdr, sizeof hdr, "env: RGOS_ASPECT=%s RGOS_FB=%s LD_LIBRARY_PATH=/lib:/lib64", SYSTEMS[s].aspect, fb_env);
         log_line(ra_log, hdr);
@@ -3339,7 +3503,7 @@ static int launch_game(int s, const char *rom)
         if (fb_env[0]) setenv("RGOS_FB", fb_env, 1);      /* same geometry/rotation as the launcher */
         setenv("HOME", "/tmp", 1);
         setenv("LD_LIBRARY_PATH", "/lib:/lib64", 1);      /* Buildroot's glibc may search lib64 only */
-        execl("/bin/retroarch", "retroarch", "--verbose", "--config", "/etc/retroarch.cfg", "-L", SYSTEMS[s].core, path,
+        execl("/bin/retroarch", "retroarch", "--verbose", "--config", "/etc/retroarch.cfg", "-L", core, path,
               (char *)NULL);
         fprintf(stderr, "RG OS: exec /bin/retroarch failed: %s\n", strerror(errno));
         _exit(126);
@@ -3737,6 +3901,7 @@ int main(void)
                         if (hb == HB_FAV) { fav_sel = fav_top = 0; screen = SC_FAV; }
                         else { hist_sel = hist_top = 0; screen = SC_HIST; }
                     }
+                    else if (hb == HB_CORES) { status_msg[0] = 0; share_try_mount(); if (share_mounted) core_make_dirs(); cores_sel = cores_top = 0; screen = SC_CORES; }
                     else if (hb == HB_SETTINGS) { status_msg[0] = 0; tz_sync(); screen = SC_SETTINGS; }
                     else {
                         int off = (hb == HB_POWER);
@@ -3798,6 +3963,15 @@ int main(void)
                     if (launch_entry(&e) == 0) break;
                 } else if (hist_n && k == K_FAV) fav_toggle(hist[hist_sel].sys, hist[hist_sel].rom);
                 else if (k == K_B) { status_msg[0] = 0; screen = SC_HOME; }
+            } else if (screen == SC_CORES) {
+                if (k == K_UP) cores_sel = (cores_sel + NCORES) % (NCORES + 1);
+                else if (k == K_DOWN) cores_sel = (cores_sel + 1) % (NCORES + 1);
+                else if (k == K_LEFT) cores_sel = cores_sel >= 10 ? cores_sel - 10 : 0;
+                else if (k == K_RIGHT) cores_sel = cores_sel + 10 <= NCORES ? cores_sel + 10 : NCORES;
+                else if (k == K_A && !share_mounted) snprintf(status_msg, sizeof status_msg, "SHARE partition not mounted");
+                else if (k == K_A) { status_msg[0] = 0; if (cores_sel == 0) cores_install_all(); else core_install(core_for_row(cores_sel)); }
+                else if (k == K_FAV && cores_sel > 0) { status_msg[0] = 0; core_remove(core_for_row(cores_sel)); }
+                else if (k == K_B) { status_msg[0] = 0; sel = home_pos(HB_CORES); screen = SC_HOME; }
             } else if (screen == SC_SETTINGS) {
                 if (k == K_UP) set_sel = (set_sel + NSET - 1) % NSET;
                 else if (k == K_DOWN) set_sel = (set_sel + 1) % NSET;
