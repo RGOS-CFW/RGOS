@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""No cores in the image; the Core Installer is in the launcher."""
+"""Cores come from the buildbot at build time and are preinstalled on first launch; the Core Installer is in the launcher."""
 import pathlib, re, subprocess, sys, tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 bad = 0
@@ -10,9 +10,12 @@ def check(ok, what):
 check(not (ROOT / "packages/emulators").exists(), "no emulator packages")
 for f in ["config/buildroot/rgos_defconfig", "config/buildroot/rgos_tsps_defconfig"]:
     t = (ROOT / f).read_text()
-    check(not re.search(r"RGOS_(?!INIT|LAUNCHER|RETROARCH)\w+=y", t), f + " builds no cores")
+    check(not re.search(r"RGOS_(?!INIT|LAUNCHER|RETROARCH)\w+=y", t), f + " builds no cores from source")
 build = (ROOT / "scripts/build.sh").read_text()
-check("_libretro.so" not in build and "emulators" not in build, "build.sh neither builds nor stages cores")
+check("emulators" not in build and "libretro.git" not in build, "build.sh builds no cores from source")
+check("stage_cores" in build and "buildbot.libretro.com" in build and "cores-pre" in build, "build.sh downloads the buildbot cores into the payload")
+launcher0 = (ROOT / "distributions/RGOS/src/launcher/launcher.c").read_text()
+check("cores_preinstall" in launcher0 and "/cores-pre/" in launcher0 and ".preinstalled" in launcher0, "launcher preinstalls the payload's cores once")
 launcher = (ROOT / "distributions/RGOS/src/launcher/launcher.c").read_text()
 check('"/lib/' not in launcher, "launcher does not look for cores in /lib")
 for f in ["config/buildroot/rgos_defconfig", "config/buildroot/rgos_tsps_defconfig"]:

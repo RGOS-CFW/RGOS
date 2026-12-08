@@ -24,8 +24,9 @@
 #     reading the raw partition (BOOT_FS=raw keeps the old raw layout)
 #
 #   * RetroArch (rgos fb driver) built from source and packed into a payload together with the few glibc/libstdc++ libraries
-#     that prebuilt cores need (/bin/retroarch, /lib, /etc/retroarch.cfg). RG OS ships NO emulator cores: the Core Installer
-#     app (home screen) copies prebuilt aarch64 libretro cores from SHARE/cores/install/ to SHARE/cores/.
+#     that prebuilt cores need (/bin/retroarch, /lib, /etc/retroarch.cfg). The libretro buildbot aarch64 cores are downloaded at
+#     build time and ride in the payload as their original .zip packages (cores-pre/); the first launcher start installs
+#     them to SHARE/cores/ (PREINSTALL_CORES=0 skips this; the Core Installer app can still fetch/copy cores).
 #     pad is mirrored into a uinput gamepad while a game runs. Games menu: pick a system, then a
 #     game from /share/roms/<system>/ on the SHARE partition (NES: roms/nes). Select+Start quits.
 #     The payload is far too big for Knulli's 15 MiB boot partition (the kernel alone is
@@ -271,6 +272,49 @@ stage_rootfs() {
     ls -l "$ROOTFS/bin" "$ROOTFS/lib"
 }
 
+stage_cores() {
+    if [[ "${PREINSTALL_CORES:-1}" != 1 ]]; then
+        echo "PREINSTALL_CORES=0: no cores in the image (use the Core Installer on the device)" >&2
+        return 0
+    fi
+    log "Downloading the libretro buildbot cores (preinstalled on the first launch)"
+    local base="${CORES_URL:-https://buildbot.libretro.com/nightly/linux/aarch64/latest/}"
+    [[ "$base" == */ ]] || base="$base/"
+    local cache="$WORK/dl/cores" out="$ROOTFS/cores-pre"
+    rm -rf "$cache" "$out"
+    mkdir -p "$cache" "$out"
+    # the core list is the launcher's CORES[] table, so the two cannot drift apart
+    local -a cores=()
+    mapfile -t cores < <(tr -d '\r' < "$ROOT/distributions/RGOS/src/launcher/launcher.c" |
+                         sed -n 's/^[[:space:]]*{"\([a-z0-9_]*_libretro\.so\)", ".*/\1/p')
+    ((${#cores[@]} > 0)) || die "no cores found in the launcher's CORES[] table"
+    local c hdr ok=0
+    for c in "${cores[@]}"; do
+        if curl -fsSL --retry 3 --connect-timeout 30 -o "$cache/$c.zip" "$base$c.zip" && unzip -tqq "$cache/$c.zip" >/dev/null 2>&1; then
+            hdr="$(unzip -p "$cache/$c.zip" "$c" 2>/dev/null | head -c 20 | od -An -tx1 | tr -d ' \n' || true)"
+            if [[ "${hdr:0:8}" == 7f454c46 && "${hdr:8:2}" == 02 && "${hdr:36:2}" == b7 ]]; then ok=$((ok + 1)); continue; fi
+            echo "warning: $c from $base is not an aarch64 ELF; skipped" >&2
+        else
+            echo "warning: could not download $base$c.zip; skipped (install it later with the Core Installer)" >&2
+        fi
+        rm -f "$cache/$c.zip"
+    done
+    ((ok > 0)) || die "no core could be downloaded from $base (set CORES_URL, or PREINSTALL_CORES=0 to build without cores)"
+    # the payload area is 128 MiB (4 KiB header, RetroArch + libs already in $ROOTFS): smallest packages first
+    local budget used=0 sz
+    budget=$((128 * 1024 * 1024 - 4096 - 4 * 1024 * 1024 - $(du -sb "$ROOTFS" | cut -f1)))
+    while read -r sz c; do
+        c="${c##*/}"
+        if ((used + sz > budget)); then
+            echo "warning: $c ($sz B) does not fit the payload area; left out (install it later with the Core Installer)" >&2
+            continue
+        fi
+        cp "$cache/$c" "$out/$c"
+        used=$((used + sz))
+    done < <(stat -c '%s %n' "$cache"/*.zip | sort -n)
+    echo "preinstalled cores: $(ls "$out" | wc -l) packages, $used B (budget $budget B)"
+}
+
 build_ramdisk() {
     log "Packing the ramdisk (/init + rgos-launcher, both built by Buildroot)"
     local rdx="$WORK/ramdisk-extra"
@@ -386,6 +430,7 @@ main() {
     write_buildroot_external
     build_buildroot
     stage_rootfs
+    stage_cores
     build_ramdisk
     build_payload
     assemble_image

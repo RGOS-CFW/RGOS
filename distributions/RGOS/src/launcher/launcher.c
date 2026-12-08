@@ -2136,7 +2136,8 @@ static void ap_row(int i, struct row *r)
 #define NCONN 3
 
 /* ---- Core Installer ----
- * RG OS ships no emulator cores. A core is a prebuilt aarch64 libretro .so; the Core Installer copies the ones the
+ * The image ships the libretro buildbot cores as .zip packages inside the payload; the first launcher start with SHARE
+ * mounted installs them (cores_preinstall). A core is a prebuilt aarch64 libretro .so; the Core Installer copies the ones the
  * launcher supports from <SHARE>/cores/install/ into <SHARE>/cores/, where games are started from. Only cores that
  * belong to a system in SYSTEMS[] are listed, anything else dropped into the folder is ignored. */
 struct coredef { const char *file, *name; };
@@ -3688,6 +3689,10 @@ static unsigned char pay_buf[1 << 16], pay_cp[1 << 16];
 static size_t pay_len, pay_at;
 static uint64_t pay_pos, pay_end;
 static int pay_fd = -1;
+/* /cores-pre/<core>_libretro.so.zip entries (buildbot packages) are not unpacked into RAM: with pay_cores_ok set they are
+ * streamed to <SHARE>/cores/install/ instead, otherwise skipped. A failure there is not fatal for the payload. */
+static int pay_cores_ok, pay_cores_failed, pay_show;
+static uint64_t pay_base, pay_size, pay_shown;
 
 static int payload_locate(char *disk, size_t dn, uint64_t *off)
 {
@@ -3782,6 +3787,8 @@ static int payload_load(void)
     pay_pos = off + PAY_HDR;
     pay_end = pay_pos + size;
     pay_len = pay_at = 0;
+    pay_base = pay_shown = pay_pos;
+    pay_size = size;
 
     for (;;) {                                           /* newc cpio: 110 byte header, name, data */
         unsigned char hd[110], nm[256];
@@ -3795,6 +3802,25 @@ static int payload_load(void)
         unsigned long rem = fsz;                         /* data bytes still unread */
         if ((mode & S_IFMT) == S_IFDIR) {
             mkdir((char *)nm, 0755);
+        } else if ((mode & S_IFMT) == S_IFREG && !strncmp((char *)nm, "/cores-pre/", 11)) {
+            char cp[260];
+            snprintf(cp, sizeof cp, "%s/install/%s", cores_dir, (char *)nm + 11);
+            int fd = pay_cores_ok ? open(cp, O_WRONLY | O_CREAT | O_TRUNC, 0644) : -1;
+            if (pay_cores_ok && fd < 0) pay_cores_failed++;
+            for (unsigned long left = fsz; left;) {
+                size_t c = left > sizeof pay_cp ? sizeof pay_cp : left;
+                if (pay_read(pay_cp, c)) { if (fd >= 0) close(fd); goto bad; }
+                if (fd >= 0 && write(fd, pay_cp, c) != (ssize_t)c) { close(fd); unlink(cp); fd = -1; pay_cores_failed++; }
+                left -= c;
+                if (pay_show && pay_pos - pay_shown >= (4ULL << 20)) {   /* progress bar: writing is 0..70 % */
+                    pay_shown = pay_pos;
+                    splash_prog = 0.7f * (float)(pay_pos - pay_base) / (float)pay_size;
+                    draw_ui(SC_SPLASH, 0);
+                    present(0);
+                }
+            }
+            if (fd >= 0) close(fd);
+            rem = 0;
         } else if ((mode & S_IFMT) == S_IFREG) {
             int fd = open((char *)nm, O_WRONLY | O_CREAT | O_TRUNC, mode & 0777);
             if (fd < 0) goto bad;
@@ -3820,6 +3846,47 @@ fail:
     if (pay_fd >= 0) close(pay_fd);
     pay_fd = -1;
     return -1;
+}
+
+/* Preinstalled cores: build.sh packs the libretro buildbot packages into the payload (cores-pre/). The first launcher
+ * start with SHARE mounted streams them to cores/install/, unpacks and moves them into cores/, then writes
+ * cores/.preinstalled so the pass never runs again (a core removed in the Core Installer stays removed). */
+static int cores_pre_done;
+static void cores_preinstall(void)
+{
+    char mark[220], dir[220];
+    if (cores_pre_done || !share_mounted) return;
+    cores_pre_done = 1;                                  /* one try per launcher start */
+    snprintf(mark, sizeof mark, "%s/.preinstalled", cores_dir);
+    if (!access(mark, F_OK)) return;
+    if (!access("/tmp/payload.ok", F_OK)) return;        /* payload already unpacked this boot: done on the next one */
+    core_make_dirs();
+    snprintf(dir, sizeof dir, "%s/install", cores_dir);
+    pay_cores_ok = 1; pay_show = 1; pay_cores_failed = 0; splash_prog = 0;
+    int r = payload_load();
+    pay_cores_ok = 0; pay_show = 0;
+    if (r < 0) { stage("core preinstall: payload: %s", status_msg); return; }
+    int done = 0, bad = pay_cores_failed;
+    for (int i = 0; i < NCORES; i++) {
+        char zip[240], src[240], dst[240];
+        snprintf(zip, sizeof zip, "%s/%s.zip", dir, CORES[i].file);
+        if (access(zip, R_OK)) continue;
+        core_pkg_path(CORES[i].file, src, sizeof src);
+        core_path(CORES[i].file, dst, sizeof dst);
+        splash_prog = 0.7f + 0.3f * (float)(i + 1) / NCORES;
+        draw_ui(SC_SPLASH, 0);
+        present(0);
+        const char *const uz[] = {"/bin/unzip", "-o", "-qq", zip, "-d", dir, NULL};
+        int ur = run_cmd(uz, NULL, 0, 300);
+        unlink(zip);
+        if (core_installed(i)) { unlink(src); continue; }
+        if (ur == 0 && core_elf_ok(src) && (chmod(src, 0755), rename(src, dst) == 0)) done++;
+        else { unlink(src); bad++; stage("core preinstall: %s failed", CORES[i].file); }
+    }
+    sync();
+    stage("core preinstall: %d installed, %d failed", done, bad);
+    snprintf(status_msg, sizeof status_msg, bad ? "Installed %d cores, %d failed" : "Installed %d cores", done, bad);
+    if (!bad) close(open(mark, O_WRONLY | O_CREAT, 0644));
 }
 
 /* The pad MCUs are UARTs, RetroArch wants an input device: mirror the pad state into a uinput
@@ -4371,6 +4438,7 @@ int main(void)
             port_scan();
             ev_scan();
             if (!tz_loaded && tz_tries < 30 && game_pid <= 0) { tz_tries++; tz_sync(); }
+            if (!cores_pre_done && share_mounted && game_pid <= 0) { cores_preinstall(); dirty = 1; }
             last_try = t;
         }
 
