@@ -7,8 +7,8 @@
  * RGOS_EVDEV_PAD is defined for every profile whose controls arrive through Linux evdev (no UART MCU).
  *
  * DEV_STICK_INV is a bitmask of the stick axes that are mirrored by default (bit 0 left X, 1 left Y, 2 right X,
- * 3 right Y). The MCU reports the sticks mirrored left/right (up/down is correct), so only the two X axes are
- * flipped. rgos.stickinv= replaces it (rgos.stickinv=none turns every flip off).
+ * 3 right Y). The Smart Pro MCU reports both stick axes mirrored, so all four are flipped by default (0xF);
+ * the evdev profiles do not use it. rgos.stickinv= replaces it (rgos.stickinv=none turns every flip off).
  *
  * Everything here can be overridden at boot from the kernel command line (see launcher.c,
  * config_load): rgos.padl= rgos.padr= rgos.baud= rgos.pwr= rgos.tz= rgos.rot= rgos.fb=
@@ -81,7 +81,7 @@
 #define DEV_PWR_GPIOS     { {110, 1}, {114, 1}, {243, -1}, {107, 1} }   /* val < 0: input */
 #define DEV_FB_PORTRAIT   0                 /* fbdev already reports the portrait panel */
 #define DEV_FB_ROT        90
-#define DEV_STICK_INV     0x5               /* LX and RX: reported mirrored left/right */
+#define DEV_STICK_INV     0xF               /* all four axes: the Smart Pro MCU reports X and Y both mirrored */
 #define DEV_PAYLOAD_PART  "boot-resource"
 
 #endif

@@ -481,13 +481,14 @@ int main(void)
          * low x (left as reported) must come out as right (+) and a raw low y must stay up (-) */
         cmdline_override = "";
         config_load();
-        check(stick_inv == 0x5, "stick: only the two X axes are flipped by default");
+        check(stick_inv == DEV_STICK_INV, "stick: device default flips applied");
         struct port D = {.role = R_PADL};
         kq_r = kq_w = 0;
         for (int i = 0; i < STICK_CAL; i++) SFRAME(&D, 2048, 2048);
         SFRAME(&D, 0, 2048); SFRAME(&D, 2048, 2048); SFRAME(&D, 2048, 0);
-        check(D.sy < -30000 && kpop() == K_RIGHT && kpop() == K_UP,
-              "stick: raw low x comes out as right after the default flip, raw low y stays up");
+        int ydown = (DEV_STICK_INV & 2) != 0;          /* Smart Pro: Y is mirrored too */
+        check((ydown ? D.sy > 30000 : D.sy < -30000) && kpop() == K_RIGHT && kpop() == (ydown ? K_DOWN : K_UP),
+              "stick: raw low x comes out as right after the default flip, raw low y follows the device default");
         cmdline_override = "rgos.stickinv=none";
         config_load();
         check(stick_inv == 0, "stick: rgos.stickinv=none turns the flips off");
