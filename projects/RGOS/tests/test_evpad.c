@@ -8,6 +8,11 @@
 #include <fcntl.h>
 
 static int bad;
+static void check(int ok, const char *what)
+{
+    printf("%s: %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok) bad++;
+}
 static int tmp_fd;
 static off_t rd_pos;
 
@@ -47,6 +52,17 @@ static void expect(const char *what, const char *want)
 
 int main(void)
 {
+    /* Device discovery must accept D-pad-only input nodes, not just the node carrying sticks
+     * and face buttons. This is how some H700 kernels split the physical controls. */
+    unsigned long keybits[(KEY_MAX + 8 * sizeof(unsigned long)) / (8 * sizeof(unsigned long))] = {0};
+    unsigned long absbits[(ABS_MAX + 8 * sizeof(unsigned long)) / (8 * sizeof(unsigned long))] = {0};
+    keybits[BTN_DPAD_UP / (8 * sizeof(unsigned long))] |= 1UL << (BTN_DPAD_UP % (8 * sizeof(unsigned long)));
+    check(evdev_is_pad_caps("anbernic-dpad", keybits, absbits), "recognise a separate BTN_DPAD-only device");
+    memset(keybits, 0, sizeof keybits); memset(absbits, 0, sizeof absbits);
+    absbits[ABS_HAT0X / (8 * sizeof(unsigned long))] |= 1UL << (ABS_HAT0X % (8 * sizeof(unsigned long)));
+    absbits[ABS_HAT0Y / (8 * sizeof(unsigned long))] |= 1UL << (ABS_HAT0Y % (8 * sizeof(unsigned long)));
+    check(evdev_is_pad_caps("anbernic-hat", keybits, absbits), "recognise a separate hat-only device");
+
     char tmpl[] = "/tmp/evpadXXXXXX";
     tmp_fd = mkstemp(tmpl);
     unlink(tmpl);
