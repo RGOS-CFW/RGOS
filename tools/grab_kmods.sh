@@ -23,8 +23,8 @@ set -euo pipefail
 src="${1:?usage: $0 <knulli.img|/dev/sdX> <output dir>}"; out="${2:?usage: $0 <knulli.img|/dev/sdX> <output dir>}"
 [[ $EUID -eq 0 ]] || { echo "run as root (needs losetup/mount)" >&2; exit 1; }
 command -v unsquashfs >/dev/null || { echo "need unsquashfs (apt install squashfs-tools)" >&2; exit 1; }
-# per-device default: the Smart Pro (A133) has the XR829 Wi-Fi chip; Knulli loads these three, in this order, on it
-if [[ -z "${KMODS_KEEP:-}" && "${DEVICE:-}" == trimui-smart-pro ]]; then
+# per-device default: the Smart Pro and Brick (A133, same TG5040 board) have the XR829 Wi-Fi chip; Knulli loads these three, in this order, on it
+if [[ -z "${KMODS_KEEP:-}" && "${DEVICE:-}" == trimui-smart-pro || "${DEVICE:-}" == trimui-brick ]]; then
     KMODS_KEEP="xradio_mac_tsp.ko xradio_core_tsp.ko xradio_wlan_tsp.ko"
     [[ -n "${FW_KEEP:-}" ]] || FW_KEEP="boot_xr829.bin fw_xr829.bin etf_xr829.bin sdd_xr829.bin"   # the driver also opens sdd_xr829.bin: without it xradio_wlan init fails with ENOENT
 fi

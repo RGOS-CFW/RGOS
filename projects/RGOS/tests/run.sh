@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../../.."
 bash scripts/fetch-frontend.sh work/rgos-frontend   # launcher tests run against the rgos-frontend repo
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 rc=0
-for prof in "" "-DRGOS_DEVICE_TSPS" "-DRGOS_DEVICE_RG35XXH" "-DRGOS_DEVICE_RG34XXSP"; do
+for prof in "" "-DRGOS_DEVICE_TSPS" "-DRGOS_DEVICE_RG35XXH" "-DRGOS_DEVICE_RG34XXSP" "-DRGOS_DEVICE_TSB"; do
     echo "== launcher: profile ${prof:--DRGOS_DEVICE_TSP} =="
     gcc -Wall -Wextra -Wno-unused-parameter $prof -Idistributions/RGOS/src/common -o "$T/dev" projects/RGOS/tests/test_device.c -lm
     "$T/dev" || rc=1
@@ -47,5 +47,6 @@ echo "== Smart Pro Wi-Fi driver (xradio) reaches the ramdisk =="
 python3 projects/RGOS/tests/test_tsp_wifi.py | tail -1 || rc=1
 python3 projects/RGOS/tests/test_tsp_wifi.py >/dev/null || rc=1
 python3 projects/RGOS/tests/test_rg34xxsp_target.py || rc=1
+python3 projects/RGOS/tests/test_tsb_target.py || rc=1
 exit $rc
 

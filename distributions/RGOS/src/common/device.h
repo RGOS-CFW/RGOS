@@ -1,8 +1,13 @@
 /* device.h - per-device hardware profile for the launcher. build.sh picks one with
  *   -DRGOS_DEVICE_TSP    TrimUI Smart Pro   (Allwinner A133, TG5040)   - the default
  *   -DRGOS_DEVICE_TSPS   TrimUI Smart Pro S (Allwinner A523, TG5050)
+ *   -DRGOS_DEVICE_TSB    TrimUI Brick       (Allwinner A133, TG5040 board, 1024x768, NO analog sticks)
  *   -DRGOS_DEVICE_RG35XXH    Anbernic RG35XX H   (Allwinner H700)
  *   -DRGOS_DEVICE_RG34XXSP   Anbernic RG34XX-SP (Allwinner H700, 720x480 clamshell with lid switch)
+ *
+ * DEV_HAS_STICKS is 0 on a device without analog sticks (the TrimUI Brick): the launcher then leaves the
+ * stick decoder off, drops the stick steps from the button mapper and hides the stick entries in
+ * Settings > Controller. It is 1 everywhere else.
  *
  * RGOS_EVDEV_PAD is defined for every profile whose controls arrive through Linux evdev (no UART MCU).
  *
@@ -32,7 +37,28 @@
 #define RGOS_EVDEV_PAD 1
 #endif
 
-#if defined(RGOS_DEVICE_RG34XXSP)
+#ifndef DEV_HAS_STICKS
+#define DEV_HAS_STICKS 1
+#endif
+
+#if defined(RGOS_DEVICE_TSB)
+
+/* Brick: same A133 / TG5040 mainboard as the Smart Pro (same pad MCUs on ttyS4/ttyS3, same power GPIOs), but a
+ * landscape 1024x768 panel (no rotation) and no sticks: only the D-pad, A/B/X/Y, L1/R1, L2/R2, Select/Start/Menu. */
+#undef DEV_HAS_STICKS
+#define DEV_HAS_STICKS    0
+#define DEV_NAME          "TSB"
+#define DEV_PADL          "ttyS4"
+#define DEV_PADR          "ttyS3"
+#define DEV_PAD_BAUD      B19200
+#define DEV_PAD_BAUD_ALT  0                 /* 0 = no fallback */
+#define DEV_PWR_GPIOS     { {110, 1}, {114, 1}, {243, -1}, {107, 1} }   /* val < 0: input */
+#define DEV_FB_PORTRAIT   0                 /* 1024x768 panel, native landscape */
+#define DEV_FB_ROT        0
+#define DEV_STICK_INV     0x0               /* no sticks */
+#define DEV_PAYLOAD_PART  "boot-resource"
+
+#elif defined(RGOS_DEVICE_RG34XXSP)
 
 #define DEV_NAME          "RG34XXSP"
 #define DEV_PADL          "rgosnopadl"  /* H700 controls arrive through Linux evdev, not UART MCUs */

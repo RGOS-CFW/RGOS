@@ -41,7 +41,7 @@
 # "RGOS", generated below) with a pinned Bootlin aarch64 glibc toolchain. The kernel is still
 # Knulli's vendor BSP kernel (Allwinner A133 needs the vendor tree, it is not in mainline/Buildroot).
 #
-# Devices: trimui-smart-pro (A133), trimui-smart-pro-s (A523/TG5050, dedicated Cortex-A55 profile), anbernic-rg35xx-h (H700), anbernic-rg34xx-sp (H700, 720x480 clamshell); Knulli lists it
+# Devices: trimui-smart-pro (A133), trimui-brick (A133, 1024x768, no sticks), trimui-smart-pro-s (A523/TG5050, dedicated Cortex-A55 profile), anbernic-rg35xx-h (H700), anbernic-rg34xx-sp (H700, 720x480 clamshell); Knulli lists it
 #          as an early release, see distributions/RGOS/docs/TRIMUI_SMART_PRO_S.md), plus the other A133/H700 names below.
 #          DEVICE=trimui-smart-pro-s ./build.sh
 #         DEVICE=anbernic-rg35xx-h ./build.sh
@@ -118,6 +118,11 @@ case "$DEVICE" in
         ;;
     anbernic-rg35xx-h)
         RGOS_DEVICE=rg35xxh; CON_TTY=ttyS0; PROFILE_MARK=rgosnopadl; PAYLOAD_PART=boot-resource
+        BUILDROOT_DEFCONFIG=rgos_defconfig
+        ;;
+    trimui-brick)
+        # Same A133/TG5040 board and pad MCUs as the Smart Pro; landscape 1024x768 panel, no analog sticks.
+        RGOS_DEVICE=tsb; CON_TTY=ttyS0; PROFILE_MARK=ttyS4; PAYLOAD_PART=boot-resource
         BUILDROOT_DEFCONFIG=rgos_defconfig
         ;;
     anbernic-rg34xx-sp)
@@ -343,7 +348,7 @@ build_ramdisk() {
         for d in $KMODS_DIR; do kargs+=(--extra-dir "$d"); done    # space separated list allowed
     fi
     python3 -I "$TOOLS/knulli_tool.py" kmods --knulli-dir "$KNULLI_DIR" --output "$rdx" "${kargs[@]}"
-    if [[ "$RGOS_DEVICE" == tsp && ! -f "$rdx/lib/modules/xradio_wlan_tsp.ko" ]]; then
+    if [[ ( "$RGOS_DEVICE" == tsp || "$RGOS_DEVICE" == tsb ) && ! -f "$rdx/lib/modules/xradio_wlan_tsp.ko" ]]; then
         echo "warning: no xradio_wlan_tsp.ko in the ramdisk: Wi-Fi will say 'No Wi-Fi driver loaded' on this build." >&2
         echo "         Knulli keeps the Smart Pro's XR829 Wi-Fi driver in its root file system, not in its ramdisk. Get it with" >&2
         echo "           sudo DEVICE=trimui-smart-pro tools/grab_kmods.sh <knulli-a133-trimui-smart-pro .img> kmods" >&2
@@ -434,6 +439,13 @@ EOT
 note: RG34XX-SP support uses the KNULLI H700 kernel/boot chain (knulli-h700-rg34xx-sp asset) and Linux
       evdev input; closing the lid (SW_LID) suspends like the power key. It is an initial integration
       and must be validated on the target hardware; see distributions/RGOS/docs/devices/ANBERNIC_RG34XX_SP.md.
+EOT
+    elif [[ "$RGOS_DEVICE" == tsb ]]; then
+        cat >&2 <<'EOT'
+note: the TrimUI Brick is built from the Smart Pro's A133 boot chain (knulli-a133-trimui-brick asset) with the
+      'tsb' launcher profile: 1024x768 landscape panel, no analog sticks (stick decoder off, stick settings
+      hidden, button mapper without stick steps). This is an initial integration and must be validated on the
+      device; see distributions/RGOS/docs/devices/TRIMUI_BRICK.md.
 EOT
     elif [[ "$RGOS_DEVICE" == tsps ]]; then
         cat >&2 <<'EOT'

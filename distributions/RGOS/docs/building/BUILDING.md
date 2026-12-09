@@ -5,6 +5,7 @@
 ```sh
 ./build.sh                                   # TrimUI Smart Pro (default)
 DEVICE=trimui-smart-pro-s ./build.sh         # TrimUI Smart Pro S
+DEVICE=trimui-brick ./build.sh               # TrimUI Brick (also: ./build.sh brick)
 DEVICE=anbernic-rg35xx-h ./build.sh          # Anbernic RG35XX H
 DEVICE=anbernic-rg34xx-sp ./build.sh         # Anbernic RG34XX-SP
 ```

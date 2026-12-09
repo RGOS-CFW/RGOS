@@ -5,6 +5,7 @@
 #   ./build.sh rg35xx-h      Anbernic RG35XX H
 #   ./build.sh rg34xx-sp     Anbernic RG34XX-SP
 #   ./build.sh tsp           TrimUI Smart Pro   (also: smart-pro)
+#   ./build.sh brick         TrimUI Brick       (also: tsb)
 #   ./build.sh tsps          TrimUI Smart Pro S (also: smart-pro-s)
 # Any full device id (e.g. anbernic-rg35xx-h, trimui-brick) is passed through unchanged.
 # Without an argument, the DEVICE environment variable is used (default: trimui-smart-pro).
@@ -17,6 +18,7 @@ if [[ $# -gt 0 && "$1" != -* ]]; then
         rg34xx-sp|rg34xxsp)  DEVICE=anbernic-rg34xx-sp ;;
         tsp|smart-pro)       DEVICE=trimui-smart-pro ;;
         tsps|smart-pro-s)    DEVICE=trimui-smart-pro-s ;;
+        brick|tsb)           DEVICE=trimui-brick ;;
         *)                   DEVICE="$1" ;;
     esac
     export DEVICE

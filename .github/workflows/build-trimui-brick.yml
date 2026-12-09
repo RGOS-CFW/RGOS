@@ -1,0 +1,101 @@
+name: Build RGOS - TrimUI Brick
+
+on:
+  workflow_dispatch:
+    inputs:
+      boot_fs:
+        description: "Boot partition layout: raw = bare boot.img with Knulli's untouched env (default), fat = FAT32 + patched U-Boot env"
+        type: choice
+        default: raw
+        options:
+          - raw
+          - fat
+      boot_mmc:
+        description: U-Boot mmc device number of the SD card (only used with boot_fs=fat)
+        type: choice
+        default: "0"
+        options:
+          - "0"
+          - "1"
+          - "2"
+      knulli_tag:
+        description: Knulli release tag to take boot files from
+        type: string
+        default: "20260511"
+      buildroot_version:
+        description: Buildroot release used to build the userland
+        type: string
+        default: "2025.02"
+      knulli_codename:
+        description: Knulli release codename (part of the asset file name)
+        type: string
+        default: scarab
+      kmods:
+        description: Copy Knulli's XR829 Wi-Fi driver (assumed shared with the Smart Pro board) and firmware into the RGOS ramdisk (without it Wi-Fi says "No Wi-Fi driver loaded")
+        type: choice
+        default: "yes"
+        options:
+          - "yes"
+          - "no"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      DEVICE: trimui-brick
+      BOOT_FS: ${{ inputs.boot_fs || 'raw' }}
+      BOOT_MMC: ${{ inputs.boot_mmc || '0' }}
+      KNULLI_TAG: ${{ inputs.knulli_tag || '20260511' }}
+      KNULLI_CODENAME: ${{ inputs.knulli_codename || 'scarab' }}
+      BUILDROOT_VERSION: ${{ inputs.buildroot_version || '2025.02' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Buildroot host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential patch perl rsync wget cpio unzip bc file xz-utils python3 git curl squashfs-tools
+
+      - name: Grab KNULLI Wi-Fi driver (xradio) and firmware
+        if: inputs.kmods != 'no'
+        run: |
+          set -euo pipefail
+          img="$RUNNER_TEMP/knulli.img"
+          compressed="$RUNNER_TEMP/knulli.img.gz"
+          trap 'rm -f "$img" "$compressed"' EXIT
+          url="https://github.com/knulli-cfw/knulli-linux/releases/download/${KNULLI_TAG}/knulli-a133-trimui-brick-${KNULLI_CODENAME}-${KNULLI_TAG}.img.gz"
+          df -h / | tail -1
+          python3 -I tools/knulli_tool.py download --url "$url" --output "$compressed"
+          gzip -dc "$compressed" > "$img"
+          # DEVICE=trimui-brick makes grab_kmods.sh keep only xradio_{mac,core,wlan}_tsp.ko + the XR829 firmware
+          sudo DEBUG=1 DEVICE="$DEVICE" bash tools/grab_kmods.sh "$img" "$PWD/kmods"
+          sudo chown -R "$(id -u):$(id -g)" kmods
+          # the Brick shares the Smart Pro board but this is unverified: warn instead of failing the whole build
+          test -f kmods/xradio_wlan_tsp.ko || echo "::warning::no xradio_wlan_tsp.ko in the Brick image: Wi-Fi will be unavailable"
+          echo "KMODS_DIR=$PWD/kmods" >> "$GITHUB_ENV"
+
+      - name: Cache Buildroot downloads
+        uses: actions/cache@v4
+        with:
+          path: work/dl
+          key: buildroot-dl-${{ hashFiles('build.sh') }}
+          restore-keys: buildroot-dl-
+
+      - name: Build
+        run: bash ./scripts/build.sh
+
+      - name: Upload image
+        uses: actions/upload-artifact@v4
+        with:
+          name: RGOS-trimui-brick-${{ env.BOOT_FS }}-mmc${{ env.BOOT_MMC }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14

@@ -391,6 +391,10 @@ int main(void)
     /* --- pad power GPIOs --- */
     cmdline_override = "";
     config_load();
+#if defined(RGOS_DEVICE_TSB)
+    check(!strcmp(DEV_NAME, "TSB") && DEV_FB_ROT == 0 && !DEV_FB_PORTRAIT && !DEV_HAS_STICKS, "Brick: native landscape framebuffer, no sticks");
+    check(!strcmp(DEV_PADL, "ttyS4") && !strcmp(DEV_PADR, "ttyS3"), "Brick: same pad MCU ports as the Smart Pro");
+#endif
 #if defined(RGOS_DEVICE_RG34XXSP)
     check(!strcmp(DEV_NAME, "RG34XXSP") && DEV_FB_ROT == 0 && !DEV_FB_PORTRAIT, "RG34XX-SP: native landscape framebuffer profile");
     check(!strcmp(DEV_PAYLOAD_PART, "boot-resource"), "RG34XX-SP: payload partition profile");
@@ -468,6 +472,7 @@ int main(void)
     cmdline_override = "";
 #endif
 
+#if DEV_HAS_STICKS
     /* --- analog sticks --- */
     {
         struct port L = {.role = R_PADL}, R = {.role = R_PADR};
@@ -527,6 +532,23 @@ int main(void)
         cmdline_override = "";
         config_load();
     }
+#else
+    /* --- no analog sticks (TrimUI Brick) --- */
+    {
+        cmdline_override = "";
+        config_load();
+        check(stick_fmt == SF_OFF && stick_inv == 0, "no sticks: decoder off by default");
+        check(NCTL == 1 && CTL_ID(0) == 3, "no sticks: Settings > Controller only offers the button mapper");
+        check(MAPPER_STEPS == 14, "no sticks: button mapper skips the four stick steps");
+        struct row r0; memset(&r0, 0, sizeof r0); ctl_row(CTL_ID(0), &r0);
+        check(!strcmp(r0.label, "Map controller buttons"), "no sticks: the only controller row is the mapper");
+        cmdline_override = "rgos.stick=be16";
+        config_load();
+        check(stick_fmt == SF_BE16, "no sticks: rgos.stick= can still enable the decoder for diagnostics");
+        cmdline_override = "";
+        config_load();
+    }
+#endif
 
     /* --- baud fallback, on a real pty --- */
 #if DEV_PAD_BAUD_ALT
