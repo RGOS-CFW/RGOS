@@ -10,7 +10,7 @@ DEVICE=trimui-brick ./build.sh          # same thing, explicit
 ```
 
 In CI use the **Build RGOS - TrimUI Brick** workflow, or tick *TrimUI Brick* in the all-devices release workflow.
-The result is `out/RG OS-trimui-brick.img.gz`.
+The result is `out/RG OS-trimui-brick.img.gz`. The Brick uses the same standard raw KNULLI SD-card image layout as the Smart Pro; it does not use a separate MMC-flash installation mode.
 
 ## What differs from the Smart Pro
 
@@ -40,3 +40,13 @@ Initial integration, not yet validated on hardware. Assumptions to check on a re
   `rgos.padl= rgos.padr= rgos.baud=` on the kernel command line if not);
 - the XR829 Wi-Fi driver is in the Knulli Brick image as on the Smart Pro (the build warns if not);
 - the framebuffer reports 1024x768 (the launcher trusts the kernel geometry; `rgos.fb=` overrides it).
+
+## Flash it
+
+Flash the compressed image to a microSD card exactly as on the Smart Pro:
+
+```sh
+gzip -dc "out/RG OS-trimui-brick.img.gz" | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+```
+
+Replace `/dev/sdX` with the microSD card device (verify it with `lsblk`; this overwrites the selected device). Insert the card into the Brick and power it on. This is SD-card installation, not internal eMMC flashing.

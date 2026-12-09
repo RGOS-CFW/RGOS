@@ -143,8 +143,9 @@ jobs:
       matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
     env:
       DEVICE: ${{ matrix.device }}
-      BOOT_FS: ${{ inputs.boot_fs || 'raw' }}
-      BOOT_MMC: ${{ inputs.boot_mmc || '0' }}
+      # Brick follows the Smart Pro raw SD-image path; do not select an MMC-flash layout.
+      BOOT_FS: ${{ matrix.device == 'trimui-brick' && 'raw' || inputs.boot_fs || 'raw' }}
+      BOOT_MMC: ${{ matrix.device == 'trimui-brick' && '0' || inputs.boot_mmc || '0' }}
       KNULLI_TAG: ${{ inputs.knulli_tag || '20260511' }}
       KNULLI_CODENAME: ${{ inputs.knulli_codename || 'scarab' }}
       BUILDROOT_VERSION: ${{ inputs.buildroot_version || '2025.02' }}

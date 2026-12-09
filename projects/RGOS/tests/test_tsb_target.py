@@ -18,6 +18,10 @@ assert "#define DEV_HAS_STICKS    0" in device and "DEV_FB_ROT        0" in devi
 assert "DEV_HAS_STICKS ? SF_BE16 : SF_OFF" in launcher and "CTL_ID" in launcher
 assert "RGOS_EVDEV_PAD) && DEV_HAS_STICKS" in launcher
 assert "DEVICE: trimui-brick" in workflow and "knulli-a133-trimui-brick-" in workflow
+assert "BOOT_FS: raw" in workflow and "BOOT_MMC: '0'" in workflow
+assert "boot_fs:" not in workflow and "boot_mmc:" not in workflow
+assert "same standard raw KNULLI SD-card image layout" in doc
+assert "matrix.device == 'trimui-brick' && 'raw'" in release
 assert "device_trimui_brick" in release and '"knulli_asset_device":"trimui-brick"' in release
 assert "trimui-brick" in grab
 assert "knulli-a133-trimui-brick-scarab" in doc
