@@ -247,13 +247,21 @@ jobs:
           fi
           asset="RGOS-${DEVICE}-${RELEASE_TAG}.img.gz"
           cp "$source_image" "release-assets/$asset"
-          printf 'Prepared %s (%s)\n' "$asset" "$(du -h "release-assets/$asset" | cut -f1)"
+          update_archive="out/RGOS-${DEVICE}.tar"
+          if [[ ! -f "$update_archive" ]]; then
+            echo "Build completed but update archive $update_archive is missing." >&2
+            exit 1
+          fi
+          cp "$update_archive" "release-assets/RGOS-${DEVICE}.tar"
+          printf 'Prepared %s and RGOS-%s.tar\n' "$asset" "$DEVICE"
 
       - name: Upload device image artifact
         uses: actions/upload-artifact@v4
         with:
           name: rgos-image-${{ matrix.device }}
-          path: release-assets/*.img.gz
+          path: |
+            release-assets/*.img.gz
+            release-assets/*.tar
           if-no-files-found: error
           retention-days: 3
 
@@ -293,8 +301,9 @@ jobs:
             tag="$(date -u -d "$RUN_STARTED_AT" +%Y%m%d)"
           fi
           test -n "$(find release-assets -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
-          (cd release-assets && sha256sum -- *.img.gz > SHA256SUMS)
-          printf '%s' "$MATRIX" | jq -r --arg tag "$tag" --arg repo "$GITHUB_REPOSITORY" '.include[] | "| \(.label) | [RGOS-\(.device)-\($tag).img.gz](https://github.com/\($repo)/releases/download/\($tag)/RGOS-\(.device)-\($tag).img.gz) | [documentation](https://github.com/\($repo)/blob/main/distributions/RGOS/docs/\(.doc)) |"' > "$RUNNER_TEMP/device_rows.md"
+          test -n "$(find release-assets -maxdepth 1 -type f -name '*.tar' -print -quit)"
+          (cd release-assets && sha256sum -- *.img.gz *.tar > SHA256SUMS)
+          printf '%s' "$MATRIX" | jq -r --arg tag "$tag" --arg repo "$GITHUB_REPOSITORY" '.include[] | "| \(.label) | [Flash image](https://github.com/\($repo)/releases/download/\($tag)/RGOS-\(.device)-\($tag).img.gz) · [Update .tar](https://github.com/\($repo)/releases/download/\($tag)/RGOS-\(.device).tar) | [documentation](https://github.com/\($repo)/blob/main/distributions/RGOS/docs/\(.doc)) |"' > "$RUNNER_TEMP/device_rows.md"
           cat > RELEASE_NOTES.md <<EOF
           <img src="https://raw.githubusercontent.com/RGOS-CFW/RGOS/main/projects/RGOS/logos/rgos-logo.png" width=192>
 

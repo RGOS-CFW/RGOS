@@ -173,6 +173,17 @@ int main(void)
     mount("sysfs", "/sys", "sysfs", 0, NULL);
     mount("tmpfs", "/tmp", "tmpfs", 0, NULL);
     wdt_feed();
+    /* Apply a queued SHARE/update/*.tar package before starting the launcher. */
+    pid_t update_pid = fork();
+    if (update_pid == 0) {
+        execl("/sbin/rgos-update", "rgos-update", (char *)NULL);
+        _exit(127);
+    }
+    if (update_pid > 0) {
+        int update_status = 0;
+        while (waitpid(update_pid, &update_status, WNOHANG) == 0) nap(250);
+        if (WIFEXITED(update_status) && WEXITSTATUS(update_status) == 10) power(0);
+    }
     share_start();
     if (access(MOD_DIR, F_OK) == 0) {
         mod_pid = fork();

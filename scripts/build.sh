@@ -407,7 +407,20 @@ build_ramdisk() {
     log "Packing the ramdisk (/init + rgos-launcher, both built by Buildroot)"
     local rdx="$WORK/ramdisk-extra"
     rm -rf "$rdx"
-    mkdir -p "$rdx/bin"
+    mkdir -p "$rdx/bin" "$rdx/sbin"
+    sed -e "s|@DEVICE@|$DEVICE|g" -e "s|@PAYLOAD_PART@|$PAYLOAD_PART|g" \
+        -e "s|@BOOT_FS@|$BOOT_FS|g" "$ROOT/distributions/RGOS/src/init/rgos-update.sh.in" > "$rdx/sbin/rgos-update"
+    chmod 0755 "$rdx/sbin/rgos-update"
+    # The init ramdisk is intentionally tiny and does not otherwise carry a shell.
+    # Ship Buildroot's BusyBox plus the applet links needed by the updater.
+    [[ -x "$BR_OUT/target/bin/busybox" ]] || die "Buildroot BusyBox is missing; required for boot-time updates"
+    cp -L "$BR_OUT/target/bin/busybox" "$rdx/bin/busybox"
+    local applet
+    for applet in sh sed head mount tar sha256sum find sort dd sync umount reboot \
+                  mkdir rm mv basename cp; do
+        ln -sf busybox "$rdx/bin/$applet"
+    done
+    ln -sf ../bin/busybox "$rdx/sbin/reboot"
     cp "$BR_OUT/target/opt/rgos/bin/rgos-launcher" "$rdx/bin/rgos-launcher"
     # Knulli's own kernel modules (display, input, ...): /init loads whatever is in /lib/modules
     local kargs=()
@@ -488,7 +501,20 @@ assemble_image() {
         --payload-part "$PAYLOAD_PART" --ramdisk "$RD_FILE" \
         --compact "$([[ $RGOS_DEVICE == tsps ]] && echo 1 || echo 0)"
     gzip -f -6 "$img"
-    (cd "$OUT" && sha256sum -- *.img.gz boot.img > SHA256SUMS)
+    # A device-specific in-place update archive. Place it in SHARE/update/ and reboot.
+    local update_dir="$OUT/update-package"
+    rm -rf "$update_dir"; mkdir -p "$update_dir"
+    cp "$OUT/boot.img" "$update_dir/boot.img"
+    cp "$PAYLOAD_FILE" "$update_dir/payload.bin"
+    cat > "$update_dir/update.conf" <<EOF
+DEVICE="$DEVICE"
+BOOT_FS="$BOOT_FS"
+PAYLOAD_PART="$PAYLOAD_PART"
+EOF
+    (cd "$update_dir" && sha256sum boot.img payload.bin update.conf > SHA256SUMS)
+    tar -C "$update_dir" -cf "$OUT/RGOS-${DEVICE}.tar" boot.img payload.bin update.conf SHA256SUMS
+    rm -rf "$update_dir"
+    (cd "$OUT" && sha256sum -- *.img.gz *.tar boot.img > SHA256SUMS)
     log "Done. Artifacts in $OUT:"
     ls -lh "$OUT"
     echo

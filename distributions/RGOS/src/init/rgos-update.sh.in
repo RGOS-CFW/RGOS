@@ -1,0 +1,64 @@
+#!/bin/sh
+# Apply the first matching RGOS update archive from SHARE/update.
+set -eu
+PATH=/bin:/sbin
+export PATH
+LOG=/tmp/rgos-update.log
+exec >>"$LOG" 2>&1
+echo "RGOS updater: starting"
+mkdir -p /mnt/share /mnt/boot
+share_part=""
+for sys in /sys/class/block/mmcblk*p*; do
+    [ -e "$sys/uevent" ] || continue
+    part="$(sed -n 's/^PARTNAME=//p' "$sys/uevent" | head -n1)"
+    case "$part" in SHARE|share) share_part="/dev/${sys##*/}"; break;; esac
+done
+[ -n "$share_part" ] || { echo "SHARE partition not found; skipping"; exit 0; }
+if ! mount -t exfat "$share_part" /mnt/share 2>/dev/null; then
+    mount "$share_part" /mnt/share || { echo "Could not mount SHARE"; exit 1; }
+fi
+archive="$(find /mnt/share/update -maxdepth 1 -type f -name '*.tar' 2>/dev/null | sort | head -n1)"
+[ -n "$archive" ] || { echo "No update archive found"; umount /mnt/share; exit 0; }
+tmp=/tmp/rgos-update
+rm -rf "$tmp"; mkdir -p "$tmp"
+tar -xf "$archive" -C "$tmp"
+[ -f "$tmp/update.conf" ] && [ -f "$tmp/boot.img" ] && [ -f "$tmp/payload.bin" ] || {
+    echo "Update archive is incomplete"; exit 1;
+}
+DEVICE="$(sed -nE 's/^DEVICE="([^"]*)"$/\1/p' "$tmp/update.conf")"
+BOOT_FS="$(sed -nE 's/^BOOT_FS="([^"]*)"$/\1/p' "$tmp/update.conf")"
+PAYLOAD_PART="$(sed -nE 's/^PAYLOAD_PART="([^"]*)"$/\1/p' "$tmp/update.conf")"
+[ "$DEVICE" = "@DEVICE@" ] || { echo "Wrong device update: $DEVICE"; exit 1; }
+case "$BOOT_FS" in raw|fat) ;; *) echo "Invalid boot filesystem"; exit 1;; esac
+case "$PAYLOAD_PART" in boot-resource|userdata) ;; *) echo "Invalid payload partition"; exit 1;; esac
+(cd "$tmp" && sha256sum -c SHA256SUMS)
+boot_part=""; payload_part=""
+for sys in /sys/class/block/mmcblk*p*; do
+    [ -e "$sys/uevent" ] || continue
+    part="$(sed -n 's/^PARTNAME=//p' "$sys/uevent" | head -n1)"
+    dev="/dev/${sys##*/}"
+    case "$part" in
+        boot|BOOT) boot_part="$dev" ;;
+        boot-resource|userdata) if [ "$part" = "$PAYLOAD_PART" ]; then payload_part="$dev"; fi ;;
+    esac
+done
+[ -b "$boot_part" ] && [ -b "$payload_part" ] || { echo "Required boot/payload partitions not found"; exit 1; }
+sync
+if [ "$BOOT_FS" = fat ]; then
+    mkdir -p /mnt/boot
+    mount -t vfat "$boot_part" /mnt/boot
+    cp "$tmp/boot.img" /mnt/boot/BOOT.IMG
+    sync
+    umount /mnt/boot
+else
+    dd if="$tmp/boot.img" of="$boot_part" bs=4M conv=fsync
+fi
+dd if="$tmp/payload.bin" of="$payload_part" bs=4M conv=fsync
+sync
+mkdir -p /mnt/share/update/applied
+mv "$archive" "/mnt/share/update/applied/$(basename "$archive")"
+sync
+umount /mnt/share
+echo "Update applied successfully; rebooting"
+reboot -f
+exit 10

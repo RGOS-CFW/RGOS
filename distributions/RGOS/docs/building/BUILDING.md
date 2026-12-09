@@ -78,3 +78,15 @@ RetroArch framebuffer driver.
 2. Make sure the core's `<name>_libretro.so.zip` exists on the buildbot (`CORES_URL`), and add it to the
    download list in `scripts/build.sh`.
 3. Document it in [SYSTEMS_AND_ROMS.md](../games/SYSTEMS_AND_ROMS.md).
+
+
+## Installing updates
+
+Every device build also creates `out/RGOS-<device>.tar`. To update an existing RG OS
+card without reflashing it, copy the matching device archive into the `update` folder
+at the root of the SHARE partition (create the folder if it does not exist), safely
+eject the card, and boot the handheld. RG OS checks `SHARE/update` before starting
+the launcher, verifies the archive checksums and device target, updates the boot and
+RetroArch payload partitions, moves the archive into `SHARE/update/applied`, and
+reboots. Use only the archive built for the exact device and keep power connected
+during the update. Do not interrupt the update.
