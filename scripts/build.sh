@@ -414,6 +414,10 @@ build_ramdisk() {
     # The init ramdisk is intentionally tiny and does not otherwise carry a shell.
     # Ship Buildroot's BusyBox plus the applet links needed by the updater.
     [[ -x "$BR_OUT/target/bin/busybox" ]] || die "Buildroot BusyBox is missing; required for boot-time updates"
+    # The ramdisk carries no libc, so BusyBox has to be statically linked (busybox.fragment).
+    if readelf -l "$BR_OUT/target/bin/busybox" 2>/dev/null | grep -q 'Requesting program interpreter'; then
+        die "Buildroot BusyBox is dynamically linked; the ramdisk needs a static one (see projects/RGOS/buildroot/busybox.fragment)"
+    fi
     cp -L "$BR_OUT/target/bin/busybox" "$rdx/bin/busybox"
     local applet
     for applet in sh sed head mount tar sha256sum find sort dd sync umount reboot \
