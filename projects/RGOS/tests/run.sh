@@ -2,6 +2,7 @@
 # Host tests (no hardware, no Buildroot): launcher device profiles + the RetroArch fb driver.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
+python3 projects/RGOS/tests/test_ramdisk_symlinks.py
 bash scripts/fetch-frontend.sh work/rgos-frontend   # launcher tests run against the rgos-frontend repo
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 rc=0

@@ -1003,22 +1003,41 @@ def newc_pack(ents):
 
 
 def collect_extra(extra, have):
-    """cpio entries for a directory tree (symlinks are followed)."""
+    """Return cpio entries for a directory tree, preserving symlinks.
+
+    In particular, BusyBox applet links must stay symlinks: following each link
+    and embedding the BusyBox executable again made the boot ramdisk enormous.
+    """
     ents = []
     base = os.path.abspath(extra)
     have = set(have)
-    for root, dirs, files in os.walk(base, followlinks=True):
+    for root, dirs, files in os.walk(base, followlinks=False):
         dirs.sort()
         rel = os.path.relpath(root, base)
         if rel != "." and rel not in have:
             ents.append((rel, 0o040755, 0, 0, b""))
             have.add(rel)
+
+        # os.walk lists symlinked directories in dirs even when it does not
+        # follow them. Emit them as symlinks and remove them from traversal.
+        for dn in list(dirs):
+            path = os.path.join(root, dn)
+            if os.path.islink(path):
+                name = os.path.normpath(os.path.join(rel, dn))
+                ents.append((name, 0o120777, 0, 0, os.fsencode(os.readlink(path))))
+                dirs.remove(dn)
+
         for fn in sorted(files):
             path = os.path.join(root, fn)
             name = os.path.normpath(os.path.join(rel, fn))
-            with open(path, "rb") as f:
-                data = f.read()
-            ents.append((name, 0o100755 if name.split("/")[0] in ("bin", "lib") else 0o100644, 0, 0, data))
+            if os.path.islink(path):
+                mode = 0o120777
+                data = os.fsencode(os.readlink(path))
+            else:
+                mode = 0o100755 if name.split("/")[0] in ("bin", "lib") else 0o100644
+                with open(path, "rb") as f:
+                    data = f.read()
+            ents.append((name, mode, 0, 0, data))
     return ents
 
 

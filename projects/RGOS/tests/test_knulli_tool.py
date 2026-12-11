@@ -2,11 +2,32 @@
 """Host test for knulli_tool.py fetch/repack/assemble on synthetic Knulli images (no network)."""
 import zlib, gzip, json, os, struct, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
-TOOL = os.environ.get("TOOL", os.path.join(HERE, "..", "tools", "knulli_tool.py"))
+TOOL = os.environ.get("TOOL", os.path.join(HERE, "..", "..", "..", "tools", "knulli_tool.py"))
 sys.path.insert(0, os.path.dirname(TOOL))
 import knulli_tool as kt
 MIB = 1 << 20
 assert kt.PAYLOAD_MAX == 128 * MIB, "payload capacity must cover the 117 MiB RetroArch build"
+
+def test_cpio_preserves_busybox_applet_symlinks():
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "bin"))
+        busybox = os.path.join(d, "bin", "busybox")
+        with open(busybox, "wb") as f:
+            f.write(b"B" * 900_000)
+        for applet in ("sh", "sed", "head", "mount", "tar", "sha256sum", "find", "sort",
+                       "dd", "sync", "umount", "reboot", "mkdir", "rm", "mv", "basename", "cp"):
+            os.symlink("busybox", os.path.join(d, "bin", applet))
+        entries = kt.collect_extra(d, set())
+        links = [e for e in entries if e[0].startswith("bin/") and e[0] != "bin/busybox"]
+        assert (len(links) == 17 and
+                all((e[1] & 0o170000) == 0o120000 for e in links)), (
+            "BusyBox applets must be stored as symlinks, not duplicate executable copies")
+        assert sum(len(e[4]) for e in entries) < 901_000, (
+            "symlink handling must not duplicate the BusyBox binary in the ramdisk")
+
+
+test_cpio_preserves_busybox_applet_symlinks()
+
 
 def gpt(parts, total):
     img = bytearray(total)
