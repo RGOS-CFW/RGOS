@@ -96,16 +96,45 @@ static int find_share(char *dev, size_t n)
     return -1;
 }
 
+static int mounted_at(const char *target)
+{
+    FILE *f = fopen("/proc/mounts", "r");
+    char dev[256], mountpoint[256], fs[64];
+    int found = 0;
+    if (!f) return 0;
+    while (fscanf(f, "%255s %255s %63s%*[^\n]", dev, mountpoint, fs) == 3) {
+        if (!strcmp(mountpoint, target)) { found = 1; break; }
+    }
+    fclose(f);
+    return found;
+}
+
 static int share_logs(void)
 {
     char dev[128];
     mkdir("/mnt/rgos-share", 0755);
-    if (access("/mnt/rgos-share/logs", F_OK) == 0) return 0;
-    if (find_share(dev, sizeof dev)) return -1;
-    if (mount(dev, "/mnt/rgos-share", "exfat", MS_NOATIME, NULL) &&
-        mount(dev, "/mnt/rgos-share", "auto", MS_NOATIME, NULL)) return -1;
-    mkdir("/mnt/rgos-share/logs", 0777);
-    return access("/mnt/rgos-share/logs", F_OK) ? -1 : 0;
+    /* Do not mistake an unmounted directory left on the root filesystem for SHARE. */
+    if (!mounted_at("/mnt/rgos-share")) {
+        if (find_share(dev, sizeof dev)) return -1;
+        if (mount(dev, "/mnt/rgos-share", "exfat", MS_NOATIME, NULL) &&
+            mount(dev, "/mnt/rgos-share", "auto", MS_NOATIME, NULL)) return -1;
+    }
+    if (mkdir("/mnt/rgos-share/logs", 0777) && errno != EEXIST) return -1;
+    return access("/mnt/rgos-share/logs", W_OK) ? -1 : 0;
+}
+
+static void provision_logs(void)
+{
+    static const char *const names[] = {
+        "boot.log", "dmesg.log", "share.log", "modload.log", "updater.log",
+        "launcher-progress.log", "rgos.log", "retroarch.log", "wifi.log", NULL
+    };
+    char path[256];
+    for (int i = 0; names[i]; i++) {
+        snprintf(path, sizeof path, "/mnt/rgos-share/logs/%s", names[i]);
+        int fd = open(path, O_WRONLY | O_CREAT, 0666);
+        if (fd >= 0) close(fd);
+    }
 }
 
 static void append_file(const char *name, const char *src, size_t max)
@@ -160,6 +189,7 @@ static void collect(int round)
 static void store(int round)
 {
     if (share_logs()) return; /* SHARE may still be getting created; next snapshot retries. */
+    provision_logs();
     char path[128];
     snprintf(path, sizeof path, "/mnt/rgos-share/logs/boot.log");
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
