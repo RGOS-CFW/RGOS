@@ -5,7 +5,7 @@ PATH=/bin:/sbin
 export PATH
 LOG=/tmp/rgos-update.log
 exec >>"$LOG" 2>&1
-echo "RGOS updater: starting"
+echo "RGOS updater: starting ($(date 2>/dev/null || echo boot-time))"
 mkdir -p /mnt/share /mnt/boot
 share_part=""
 for sys in /sys/class/block/mmcblk*p*; do

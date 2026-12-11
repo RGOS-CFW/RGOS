@@ -34,6 +34,15 @@ static long mod_done_ms = -1;
 #endif
 
 /* The vendor bootloader arms the watchdog; if nobody feeds it the board resets ~16 s later. */
+static void redirect_log(const char *path)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    (void)dup2(fd, STDOUT_FILENO);
+    (void)dup2(fd, STDERR_FILENO);
+    if (fd > STDERR_FILENO) close(fd);
+}
+
 static void wdt_feed(void)
 {
     static const char *const nodes[] = {"/dev/watchdog", "/dev/watchdog0", "/dev/watchdog1", 0};
@@ -68,7 +77,8 @@ static void share_start(void)
     share_pid = fork();
     if (share_pid == 0) {
         if (nice(10)) { }
-        if (!freopen("/tmp/share.log", "w", stdout)) { }    /* bootlog.c copies this to the card (S bring-up) */
+        redirect_log("/tmp/share.log");                 /* bootlog.c exports stdout and stderr */
+        setvbuf(stdout, NULL, _IOLBF, 0);
         int rc = share_first_boot();
         unlink(RGOS_SHARE_BUSY);
         _exit(rc < 0 ? 1 : 0);
@@ -80,6 +90,7 @@ static pid_t launcher_start(void)
 {
     pid_t p = fork();
     if (p == 0) {
+        redirect_log("/tmp/launcher.log");              /* capture launcher diagnostics and crashes */
         execl(RGOS_LAUNCHER, "rgos-launcher", (char *)NULL);
         fprintf(stderr, "RG OS: cannot start %s\n", RGOS_LAUNCHER);
         _exit(127);
@@ -170,8 +181,11 @@ int main(void)
     mount("proc", "/proc", "proc", 0, NULL);
     mount("sysfs", "/sys", "sysfs", 0, NULL);
     mount("tmpfs", "/tmp", "tmpfs", 0, NULL);
+    redirect_log("/tmp/rgos.log");
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    fprintf(stderr, "RGOS init: logging started\n");
     wdt_feed();
-    /* Apply a queued SHARE/update/*.tar package before starting the launcher. */
+    /* Apply a queued update archive before starting the launcher. */
     pid_t update_pid = fork();
     if (update_pid == 0) {
         execl("/sbin/rgos-update", "rgos-update", (char *)NULL);
@@ -182,11 +196,13 @@ int main(void)
         while (waitpid(update_pid, &update_status, WNOHANG) == 0) nap(250);
         if (WIFEXITED(update_status) && WEXITSTATUS(update_status) == 10) power(0);
     }
+    fprintf(stderr, "RGOS init: updater finished; starting SHARE setup\n");
     share_start();
     if (access(MOD_DIR, F_OK) == 0) {
         mod_pid = fork();
         if (mod_pid == 0) { modules_load(); _exit(0); }
     }
+    fprintf(stderr, "RGOS init: starting launcher supervisor\n");
     long boot_ms = now_ms();
     if (fork() == 0) { if (nice(15)) { } bootlog_run(); _exit(0); }
 

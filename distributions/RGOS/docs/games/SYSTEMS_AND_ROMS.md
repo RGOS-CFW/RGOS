@@ -66,4 +66,4 @@ era, FBNeo and current MAME use their own current sets, and MAME 2003-Plus uses 
 
 ## Logs
 
-Diagnostic logs are stored in `SHARE/logs/` so they can be opened directly from a computer. This includes `boot.log`, `dmesg.log`, init subsystem logs, launcher events, RetroArch output and Wi-Fi diagnostics.
+Diagnostic logs are stored in `SHARE/logs/` so they can be opened directly from a computer. Boot, kernel, init, updater, SHARE, module-loader, launcher and Wi-Fi diagnostics are collected during startup. `retroarch.log` is populated when RetroArch is launched for a game. Logs are appended incrementally and are not cleared by later boot snapshots.

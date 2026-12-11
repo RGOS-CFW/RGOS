@@ -14,6 +14,17 @@
 #define LOG_MAX (192 * 1024)
 static char lg[LOG_MAX];
 static size_t ln;
+/* Byte offsets already exported from each volatile log. Snapshots only copy new data. */
+static struct { const char *name; const char *src; off_t copied; } exports[] = {
+    {"share.log", "/tmp/share.log", 0},
+    {"launcher-progress.log", "/tmp/launcher.log", 0},
+    {"wifi.log", "/tmp/wifi.log", 0},
+    {"retroarch.log", "/tmp/retroarch.log", 0},
+    {"modload.log", "/tmp/modload.log", 0},
+    {"updater.log", "/tmp/rgos-update.log", 0},
+    {"rgos.log", "/tmp/rgos.log", 0},
+    {NULL, NULL, 0}
+};
 
 static void put(const char *s)
 {
@@ -140,19 +151,50 @@ static void provision_logs(void)
 static void append_file(const char *name, const char *src, size_t max)
 {
     char dst[256], buf[2048];
+    off_t *offset = NULL;
+    for (int i = 0; exports[i].name; i++)
+        if (!strcmp(exports[i].name, name) && !strcmp(exports[i].src, src)) { offset = &exports[i].copied; break; }
     snprintf(dst, sizeof dst, "/mnt/rgos-share/logs/%s", name);
     int in = open(src, O_RDONLY);
-    if (in < 0) return;
-    int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (in < 0) return; /* This subsystem has not emitted anything yet. */
+    struct stat st;
+    if (fstat(in, &st) == 0 && offset && st.st_size < *offset) *offset = 0; /* source was restarted */
+    off_t from = offset ? *offset : 0;
+    if (lseek(in, from, SEEK_SET) < 0) { close(in); return; }
+    int out = open(dst, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (out < 0) { close(in); return; }
     size_t total = 0; ssize_t r;
     while (total < max && (r = read(in, buf, sizeof buf)) > 0) {
         size_t take = (size_t)r;
         if (take > max - total) take = max - total;
-        if (write(out, buf, take) != (ssize_t)take) break;
-        total += take;
+        ssize_t w = write(out, buf, take);
+        if (w <= 0) break;
+        total += (size_t)w;
+        if (offset) *offset += w;
+        if ((size_t)w != take) break;
     }
     fsync(out); close(out); close(in);
+}
+
+static void wifi_snapshot(int round)
+{
+    int fd = open("/mnt/rgos-share/logs/wifi.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd < 0) return;
+    dprintf(fd, "\n===== Wi-Fi boot snapshot %d =====\n", round);
+    const char *paths[] = {"/proc/net/wireless", "/proc/net/dev", "/sys/class/net", NULL};
+    for (int i = 0; paths[i]; i++) {
+        dprintf(fd, "--- %s ---\n", paths[i]);
+        if (i == 2) {
+            DIR *d = opendir(paths[i]); struct dirent *e;
+            if (d) { while ((e = readdir(d))) if (e->d_name[0] != '.') dprintf(fd, "%s\n", e->d_name); closedir(d); }
+            else dprintf(fd, "unavailable: %s\n", strerror(errno));
+        } else {
+            int f = open(paths[i], O_RDONLY);
+            if (f >= 0) { char b[2048]; ssize_t n; while ((n = read(f, b, sizeof b)) > 0) (void)write(fd, b, (size_t)n); close(f); }
+            else dprintf(fd, "unavailable: %s\n", strerror(errno));
+        }
+    }
+    fsync(fd); close(fd);
 }
 
 static void collect(int round)
@@ -200,6 +242,8 @@ static void store(int round)
     append_file("retroarch.log", "/tmp/retroarch.log", 96 * 1024);
     append_file("modload.log", "/tmp/modload.log", 8192);
     append_file("updater.log", "/tmp/rgos-update.log", 4096);
+    append_file("rgos.log", "/tmp/rgos.log", 16384);
+    wifi_snapshot(round);
     { char db[96 * 1024]; int n = klogctl(3, db, (int)sizeof db - 1);
       if (n > 0) { int kfd = open("/mnt/rgos-share/logs/dmesg.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
         if (kfd >= 0) { dprintf(kfd, "\n===== dmesg snapshot %d =====\n", round); (void)write(kfd, db, (size_t)n); fsync(kfd); close(kfd); } } }

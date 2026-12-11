@@ -69,6 +69,6 @@ All RG OS device builds write diagnostic logs to the `logs/` folder on the `SHAR
 - `logs/boot.log` — boot snapshots, device discovery, mounts, processes and init status.
 - `logs/dmesg.log` — kernel ring-buffer snapshots from `dmesg`.
 - `logs/share.log`, `logs/modload.log`, `logs/updater.log` and `logs/launcher-progress.log` — individual subsystem logs.
-- `logs/rgos.log`, `logs/retroarch.log` and `logs/wifi.log` — launcher, game and Wi-Fi diagnostics.
+- `logs/rgos.log`, `logs/retroarch.log` and `logs/wifi.log` — init/launcher, game-session and Wi-Fi diagnostics. Wi-Fi interface snapshots are recorded during boot; RetroArch output appears after a game is launched.
 
 The boot snapshots are collected on every supported RG OS device, not only the Smart Pro S.
