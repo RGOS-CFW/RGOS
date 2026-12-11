@@ -20,9 +20,7 @@
 #include "rgos.h"
 
 int share_first_boot(void);                              /* share.c */
-#ifdef RGOS_DEVICE_TSPS
-void bootlog_run(void);                                  /* bootlog.c: S bring-up log on the card */
-#endif
+void bootlog_run(void);                                  /* bootlog.c: SHARE/logs diagnostics on all devices */
 
 static int wdt_fd = -1;
 static pid_t share_pid = -1, launcher_pid = -1, mod_pid = -1;
@@ -190,9 +188,7 @@ int main(void)
         if (mod_pid == 0) { modules_load(); _exit(0); }
     }
     long boot_ms = now_ms();
-#ifdef RGOS_DEVICE_TSPS
     if (fork() == 0) { if (nice(15)) { } bootlog_run(); _exit(0); }
-#endif
 
     long started = 0;
     for (;;) {

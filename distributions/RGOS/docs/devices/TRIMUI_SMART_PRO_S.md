@@ -60,3 +60,15 @@ A successful cross-build or image assembly is not proof of hardware compatibilit
 Do not use the Smart Pro's `device.h` profile or its A133 Buildroot defconfig as a substitute for this target.
 
 See [SYSTEMS_AND_ROMS.md](../games/SYSTEMS_AND_ROMS.md) for ROM folders, file types and BIOS files for every system.
+
+
+## Diagnostic logs
+
+All RG OS device builds write diagnostic logs to the `logs/` folder on the `SHARE` partition. The boot collector retries mounting SHARE while first-boot partition setup completes and records snapshots at approximately 12, 25 and 90 seconds after startup. The main files are:
+
+- `logs/boot.log` — boot snapshots, device discovery, mounts, processes and init status.
+- `logs/dmesg.log` — kernel ring-buffer snapshots from `dmesg`.
+- `logs/share.log`, `logs/modload.log`, `logs/updater.log` and `logs/launcher-progress.log` — individual subsystem logs.
+- `logs/rgos.log`, `logs/retroarch.log` and `logs/wifi.log` — launcher, game and Wi-Fi diagnostics.
+
+The boot snapshots are collected on every supported RG OS device, not only the Smart Pro S.

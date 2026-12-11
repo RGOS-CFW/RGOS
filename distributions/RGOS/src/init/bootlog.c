@@ -1,9 +1,5 @@
-/* bootlog.c - Smart Pro S bring-up aid: a while after boot, collect what the kernel and /init can tell
- * about the display and the launcher and store it as plain text at the start of the card's (otherwise
- * unused) boot-resource partition, so it can be read on a PC without a UART:
- *     python3 tools/read_log.py <card device or image>
- * Only built for the Smart Pro S (-DRGOS_DEVICE_TSPS). Runs in a child process of /init. */
-#ifdef RGOS_DEVICE_TSPS
+/* bootlog.c - collect init, launcher and kernel diagnostics on every RGOS device.
+ * Logs are written to SHARE/logs so they can be read directly on a PC. */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -11,11 +7,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/klog.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #define LOG_MAX (192 * 1024)
-#define LOG_HDR 512
 static char lg[LOG_MAX];
 static size_t ln;
 
@@ -80,20 +76,54 @@ static void procs(void)
     if (d) closedir(d);
 }
 
-static int find_part(char *dev, size_t n)
+static int find_share(char *dev, size_t n)
 {
-    for (int i = 0; i < 4; i++)
-        for (int k = 1; k <= 16; k++) {
-            char p[96], l[160];
-            snprintf(p, sizeof p, "/sys/class/block/mmcblk%dp%d/uevent", i, k);
-            FILE *f = fopen(p, "r");
-            if (!f) continue;
-            int hit = 0;
-            while (fgets(l, sizeof l, f)) if (!strncmp(l, "PARTNAME=boot-resource", 22)) hit = 1;
-            fclose(f);
-            if (hit) { snprintf(dev, n, "/dev/mmcblk%dp%d", i, k); return 0; }
-        }
+    DIR *d = opendir("/sys/class/block");
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        char p[512], line[160];
+        if (strlen(e->d_name) > 240) continue;
+        snprintf(p, sizeof p, "/sys/class/block/%s/uevent", e->d_name);
+        FILE *f = fopen(p, "r");
+        if (!f) continue;
+        int hit = 0;
+        while (fgets(line, sizeof line, f))
+            if (!strncmp(line, "PARTNAME=SHARE", 14) && (line[14] == '\n' || !line[14])) hit = 1;
+        fclose(f);
+        if (hit) { if (strlen(e->d_name) + 6 > n) continue; snprintf(dev, n, "/dev/%s", e->d_name); if (d) closedir(d); return 0; }
+    }
+    if (d) closedir(d);
     return -1;
+}
+
+static int share_logs(void)
+{
+    char dev[128];
+    mkdir("/mnt/rgos-share", 0755);
+    if (access("/mnt/rgos-share/logs", F_OK) == 0) return 0;
+    if (find_share(dev, sizeof dev)) return -1;
+    if (mount(dev, "/mnt/rgos-share", "exfat", MS_NOATIME, NULL) &&
+        mount(dev, "/mnt/rgos-share", "auto", MS_NOATIME, NULL)) return -1;
+    mkdir("/mnt/rgos-share/logs", 0777);
+    return access("/mnt/rgos-share/logs", F_OK) ? -1 : 0;
+}
+
+static void append_file(const char *name, const char *src, size_t max)
+{
+    char dst[256], buf[2048];
+    snprintf(dst, sizeof dst, "/mnt/rgos-share/logs/%s", name);
+    int in = open(src, O_RDONLY);
+    if (in < 0) return;
+    int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (out < 0) { close(in); return; }
+    size_t total = 0; ssize_t r;
+    while (total < max && (r = read(in, buf, sizeof buf)) > 0) {
+        size_t take = (size_t)r;
+        if (take > max - total) take = max - total;
+        if (write(out, buf, take) != (ssize_t)take) break;
+        total += take;
+    }
+    fsync(out); close(out); close(in);
 }
 
 static void collect(int round)
@@ -117,8 +147,9 @@ static void collect(int round)
     file("fb0 stride", "/sys/class/graphics/fb0/stride", 256);
     file("devices", "/proc/devices", 4096);
     file("first-boot SHARE job (init)", "/tmp/share.log", 4096);
-    file("launcher progress", "/tmp/launcher.log", 4096);
+    file("launcher progress", "/tmp/launcher.log", 8192);
     file("module loading (init)", "/tmp/modload.log", 8192);
+    file("updater", "/tmp/rgos-update.log", 4096);
     file("modules", "/proc/modules", 8192);
     file("filesystems", "/proc/filesystems", 1024);
     file("mounts", "/proc/mounts", 2048);
@@ -126,28 +157,26 @@ static void collect(int round)
     kmsg();
 }
 
-static void store(void)
+static void store(int round)
 {
-    char dev[32];
-    if (find_part(dev, sizeof dev)) return;
-    int fd = open(dev, O_WRONLY);
-    if (fd < 0) return;
-    char hdr[LOG_HDR] = {0};
-    snprintf(hdr, sizeof hdr, "RGOSLOG1\nlen=%zu\n", ln);
-    size_t total = (LOG_HDR + ln + 511) & ~(size_t)511;
-    char *out = calloc(1, total);
-    if (out) {
-        memcpy(out, hdr, LOG_HDR);
-        memcpy(out + LOG_HDR, lg, ln);
-        ssize_t w = write(fd, out, total);
-        (void)w;
-        fsync(fd);
-        free(out);
-    }
-    close(fd);
+    if (share_logs()) return; /* SHARE may still be getting created; next snapshot retries. */
+    char path[128];
+    snprintf(path, sizeof path, "/mnt/rgos-share/logs/boot.log");
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd >= 0) { dprintf(fd, "\n\n===== boot snapshot %d =====\n", round); (void)write(fd, lg, ln); fsync(fd); close(fd); }
+    append_file("share.log", "/tmp/share.log", 4096);
+    append_file("launcher-progress.log", "/tmp/launcher.log", 8192);
+    append_file("wifi.log", "/tmp/wifi.log", 8192);
+    append_file("retroarch.log", "/tmp/retroarch.log", 96 * 1024);
+    append_file("modload.log", "/tmp/modload.log", 8192);
+    append_file("updater.log", "/tmp/rgos-update.log", 4096);
+    { char db[96 * 1024]; int n = klogctl(3, db, (int)sizeof db - 1);
+      if (n > 0) { int kfd = open("/mnt/rgos-share/logs/dmesg.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+        if (kfd >= 0) { dprintf(kfd, "\n===== dmesg snapshot %d =====\n", round); (void)write(kfd, db, (size_t)n); fsync(kfd); close(kfd); } } }
+    sync();
 }
 
-/* /init forks this once; it takes a snapshot after 12 s, 25 s and 90 s (each replaces the one before). */
+/* /init forks this once; it takes snapshots after 12 s, 25 s and 90 s. */
 void bootlog_run(void)
 {
     static const int at[] = {12, 25, 90};
@@ -156,7 +185,7 @@ void bootlog_run(void)
         sleep((unsigned)(at[i] - slept));
         slept = at[i];
         collect(i + 1);
-        store();
+        /* Keep a dedicated, easy-to-find kernel log in addition to the full boot snapshot. */
+        store(i + 1);
     }
 }
-#endif

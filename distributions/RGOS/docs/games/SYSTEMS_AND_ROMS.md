@@ -62,3 +62,8 @@ era, FBNeo and current MAME use their own current sets, and MAME 2003-Plus uses 
 - Up to 1024 games are listed per system.
 - Filenames must be shorter than 96 bytes.
 - Hidden files (starting with `.`) are ignored.
+
+
+## Logs
+
+Diagnostic logs are stored in `SHARE/logs/` so they can be opened directly from a computer. This includes `boot.log`, `dmesg.log`, init subsystem logs, launcher events, RetroArch output and Wi-Fi diagnostics.
