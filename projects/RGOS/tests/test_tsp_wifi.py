@@ -74,5 +74,8 @@ check(os.path.exists(f"{d}/rd/lib/firmware/fw_xr829.bin"), "firmware lands in th
 l = read("work", "rgos-frontend", "launcher.c")
 check("wifi_load_driver();" in l and "wifi_diag();" in l, "launcher retries the module load and writes diagnostics when there is no interface")
 check("SHARE_MNT \"/logs/wifi.log\"" in l and "SYS_delete_module" in l and "rfkill_unblock_wlan" in l, "wifi.log on SHARE; Knulli's reload + rfkill unblock sequence")
+check("wifi_get_ipv4()" in l and "SIOCGIFADDR" in l, "DHCP address is read from the kernel interface, not assumed to come from wpa_cli")
+check("Wi-Fi connected; no IP from DHCP" in l and "Authentication failed; verify password/security" in l, "DHCP failures are not misreported as incorrect passwords")
+check("wifi_associated" in l and "wpa_state=COMPLETED" in l, "WPA association is tracked separately from DHCP")
 check("FAILED %s: %s" in read("distributions", "RGOS", "src", "init", "init.c") and "last_err" in read("distributions", "RGOS", "src", "init", "init.c"), "/init's modload.log records why a module failed")
 print("all passed" if not fails else f"{fails} FAILED"); sys.exit(1 if fails else 0)
