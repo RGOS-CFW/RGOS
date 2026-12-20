@@ -110,8 +110,17 @@ static int find_share(char *dev, size_t n)
         FILE *f = fopen(p, "r");
         if (!f) continue;
         int hit = 0;
-        while (fgets(line, sizeof line, f))
-            if (!strncmp(line, "PARTNAME=SHARE", 14) && (line[14] == '\n' || !line[14])) hit = 1;
+        while (fgets(line, sizeof line, f)) {
+            if (strncasecmp(line, "PARTNAME=", 9)) continue;
+            char *value = line + 9;
+            size_t len = strcspn(value, "\\r\\n");
+            /* Accept both quoted and unquoted kernel uevent representations. */
+            if (len >= 2 && value[0] == '"' && value[len - 1] == '"') {
+                value++;
+                len -= 2;
+            }
+            if (len == 5 && !strncasecmp(value, "SHARE", 5)) hit = 1;
+        }
         fclose(f);
         if (hit) { if (strlen(e->d_name) + 6 > n) continue; snprintf(dev, n, "/dev/%s", e->d_name); if (d) closedir(d); return 0; }
     }
