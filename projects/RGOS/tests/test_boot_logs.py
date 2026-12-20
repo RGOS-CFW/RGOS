@@ -13,6 +13,8 @@ checks = {
     "checks the actual mountpoint before writing logs": 'mounted_at("/mnt/rgos-share")' in bootlog,
     "creates all documented log files on first mount": all(x in bootlog for x in ('"boot.log"', '"dmesg.log"', '"rgos.log"', '"retroarch.log"', '"wifi.log"')) and 'provision_logs();' in bootlog,
     "writes boot snapshots to SHARE/logs": '"/mnt/rgos-share/logs/boot.log"' in bootlog,
+    "caps diagnostic file reads at the requested byte limit": 'if (want > max - got) want = max - got;' in bootlog and 'read(fd, buf, want)' in bootlog,
+    "reports diagnostic file read errors": '"\\n(read failed: "' in bootlog,
     "writes kernel dmesg snapshots": '"/mnt/rgos-share/logs/dmesg.log"' in bootlog and 'klogctl(3' in bootlog,
     "exports init and subsystem logs": all(x in bootlog for x in ('share.log', 'launcher-progress.log', 'wifi.log', 'retroarch.log', 'modload.log', 'updater.log', 'rgos.log')),
     "appends only newly produced log bytes without truncating SHARE logs": 'O_WRONLY | O_CREAT | O_APPEND' in bootlog and 'O_TRUNC' not in bootlog,

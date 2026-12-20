@@ -48,7 +48,16 @@ static void file(const char *t, const char *path, size_t max)
     if (fd < 0) { put("(cannot open: "); put(strerror(errno)); put(")\n"); return; }
     ssize_t r;
     size_t got = 0;
-    while (got < max && (r = read(fd, buf, sizeof buf - 1)) > 0) { buf[r] = 0; put(buf); got += (size_t)r; }
+    while (got < max) {
+        size_t want = sizeof buf - 1;
+        if (want > max - got) want = max - got;
+        r = read(fd, buf, want);
+        if (r <= 0) break;
+        buf[r] = 0;
+        put(buf);
+        got += (size_t)r;
+    }
+    if (r < 0) { put("\n(read failed: "); put(strerror(errno)); put(")\n"); }
     close(fd);
 }
 
