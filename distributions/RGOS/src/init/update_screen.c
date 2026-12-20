@@ -2,6 +2,7 @@
  * With a percent (0..100) a progress bar is drawn under the text.
  * Draws once to /dev/fb0 and exits; the picture stays up until something else draws. Static, so it can
  * run from RAM while the updater overwrites the system partition. */
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/fb.h>
 #include <linux/kd.h>
@@ -87,14 +88,34 @@ static int cmdline_value(const char *key, char *out, size_t n)
 int main(int argc, char **argv)
 {
     int fd = -1;
+    if (argc < 3) {
+        fprintf(stderr, "RGOS update screen: usage: %s TITLE SUBTITLE [PERCENT]\n", argv[0]);
+        return 2;
+    }
     for (int i = 0; i < 15 && (fd = open("/dev/fb0", O_RDWR)) < 0; i++) usleep(200000);
+    if (fd < 0) {
+        fprintf(stderr, "RGOS update screen: cannot open /dev/fb0: %s\n", strerror(errno));
+        return 1;
+    }
     struct fb_var_screeninfo v;
     struct fb_fix_screeninfo x;
-    if (argc < 3 || fd < 0 || ioctl(fd, FBIOGET_VSCREENINFO, &v) || ioctl(fd, FBIOGET_FSCREENINFO, &x)) return 1;
-    if (v.bits_per_pixel != 16 && v.bits_per_pixel != 32) return 1;
+    if (ioctl(fd, FBIOGET_VSCREENINFO, &v) || ioctl(fd, FBIOGET_FSCREENINFO, &x)) {
+        fprintf(stderr, "RGOS update screen: cannot query framebuffer: %s\n", strerror(errno));
+        close(fd);
+        return 1;
+    }
+    if (v.bits_per_pixel != 16 && v.bits_per_pixel != 32) {
+        fprintf(stderr, "RGOS update screen: unsupported framebuffer depth: %u\n", v.bits_per_pixel);
+        close(fd);
+        return 1;
+    }
     size_t len = (size_t)x.line_length * v.yres_virtual, used = (size_t)x.line_length * v.yoffset;
     uint8_t *m = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (m == MAP_FAILED) return 1;
+    if (m == MAP_FAILED) {
+        fprintf(stderr, "RGOS update screen: framebuffer mmap failed: %s\n", strerror(errno));
+        close(fd);
+        return 1;
+    }
 
     /* same panel orientation rules as the launcher */
     struct screen s = {m + used, (int)v.xres, (int)v.yres, (int)x.line_length, 0, (int)v.bits_per_pixel / 8, 0, 0};
@@ -106,7 +127,12 @@ int main(int argc, char **argv)
     }
     s.rot = forced ? DEV_FB_ROT : (s.h > s.w ? 90 : 0);
     if (cmdline_value("rgos.rot", val, sizeof val)) s.rot = atoi(val);
-    if (used + (size_t)s.stride * s.h > len) return 1;
+    if (used + (size_t)s.stride * s.h > len) {
+        fprintf(stderr, "RGOS update screen: framebuffer geometry exceeds mapped memory\n");
+        munmap(m, len);
+        close(fd);
+        return 1;
+    }
 
     uint32_t rgb = ((1u << v.red.length) - 1) << v.red.offset | ((1u << v.green.length) - 1) << v.green.offset |
                    ((1u << v.blue.length) - 1) << v.blue.offset;
@@ -122,5 +148,10 @@ int main(int argc, char **argv)
     if (back) { memcpy(front, back, page); free(back); }
     ioctl(fd, FBIOBLANK, FB_BLANK_UNBLANK);
     ioctl(fd, FBIOPAN_DISPLAY, &v);
+    fprintf(stderr, "RGOS update screen: displayed '%s' / '%s'%s\n", argv[1], argv[2],
+            argc > 3 ? " with progress" : "");
+    munmap(m, len);
+    close(fd);
+    if (tty >= 0) close(tty);
     return 0;
 }

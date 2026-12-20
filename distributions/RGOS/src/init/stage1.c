@@ -108,6 +108,7 @@ static void kmods_load(void)
     }
     if (d) closedir(d);
     if (!n) { say("RGOS stage1: no modules in " KMOD_DIR " (drivers must be built in)"); return; }
+    say("RGOS stage1: found %d boot module candidates", n);
     int left = n;
     for (int pass = 0; pass < 12 && left; pass++) {
         int progress = 0;
@@ -116,11 +117,15 @@ static void kmods_load(void)
             char path[160];
             snprintf(path, sizeof path, KMOD_DIR "/%s", names[i]);
             int fd = open(path, O_RDONLY | O_CLOEXEC);
-            if (fd < 0) { done[i] = 1; left--; continue; }
+            if (fd < 0) {
+                say("RGOS stage1: cannot open boot module %s: %s", path, strerror(errno));
+                done[i] = 1; left--; continue;
+            }
             long r = syscall(SYS_finit_module, fd, "", 0);
             int err = errno;
             close(fd);
             if (r == 0 || err == EEXIST) { done[i] = 1; left--; progress = 1; }
+            else if (pass == 11) say("RGOS stage1: cannot load module %s: %s", names[i], strerror(err));
             wdt_feed();
         }
         if (!progress) break;
@@ -255,7 +260,9 @@ static void link_tree(void)
 {
     DIR *d = opendir(ROOT_MNT);
     struct dirent *e;
-    while (d && (e = readdir(d))) {
+    if (!d) { say("RGOS stage1: cannot read %s: %s", ROOT_MNT, strerror(errno)); return; }
+    say("RGOS stage1: linking system directories from %s", ROOT_MNT);
+    while ((e = readdir(d))) {
         if (e->d_name[0] == '.' || !strcmp(e->d_name, "init")) continue;
         char from[300], to[300];
         snprintf(from, sizeof from, ROOT_MNT "/%s", e->d_name);
@@ -276,14 +283,17 @@ static void link_tree(void)
             say("RGOS stage1: link %s: %s", to, strerror(errno));
         }
     }
-    if (d) closedir(d);
+    closedir(d);
 }
 
 int main(void)
 {
-    mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
-    mount("proc", "/proc", "proc", 0, NULL);
-    mount("sysfs", "/sys", "sysfs", 0, NULL);
+    if (mount("devtmpfs", "/dev", "devtmpfs", 0, NULL) && errno != EBUSY)
+        say("RGOS stage1: mount devtmpfs on /dev failed: %s", strerror(errno));
+    if (mount("proc", "/proc", "proc", 0, NULL) && errno != EBUSY)
+        say("RGOS stage1: mount proc on /proc failed: %s", strerror(errno));
+    if (mount("sysfs", "/sys", "sysfs", 0, NULL) && errno != EBUSY)
+        say("RGOS stage1: mount sysfs on /sys failed: %s", strerror(errno));
     int c = open("/dev/console", O_RDWR);
     if (c >= 0) { dup2(c, 0); dup2(c, 1); dup2(c, 2); if (c > 2) close(c); }
     say("RGOS stage1: start");
@@ -294,6 +304,7 @@ int main(void)
     paint(0, 0, 255);                                          /* /dev/fb0 may only exist now */
 
     const char *want = root_part_name();
+    say("RGOS stage1: looking for SD partition '%s'", want);
     char dev[64] = "";
     for (int i = 0; i < WAIT_SECONDS * 4; i++) {              /* the SD card may not be probed yet */
         if (!locate(want, dev, sizeof dev) && !access(dev, F_OK)) break;
@@ -307,11 +318,13 @@ int main(void)
         snprintf(m, sizeof m, "no SD card partition named '%s' after %d s", want, WAIT_SECONDS);
         fail(m);
     }
+    say("RGOS stage1: found payload partition %s", dev);
     fail_rgb[0] = 255; fail_rgb[1] = 128; fail_rgb[2] = 0;
     if (mount_image(dev)) fail("cannot mount the RG OS partition (kernel without squashfs/ext4, or image larger than the partition)");
     fail_rgb[0] = 255; fail_rgb[1] = 0; fail_rgb[2] = 255;
     if (access(ROOT_MARK, F_OK) || access(ROOT_INIT, X_OK)) fail("partition mounted, but it holds no RG OS image (missing /.rgosfs or /init)");
 
+    say("RGOS stage1: verified RG OS image marker and init binary");
     link_tree();
     if (wdt_fd >= 0) { close(wdt_fd); wdt_fd = -1; }           /* no magic close: the real init re-opens it at once */
     paint(0, 255, 0);
